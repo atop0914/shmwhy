@@ -1,0 +1,5 @@
+/bin/
+*.test
+*.out
+# Local evidence: captured kernel output and scratch probes.
+/.cache/
