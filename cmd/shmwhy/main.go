@@ -1,0 +1,294 @@
+// Command shmwhy explains the System V shared-memory ledger of this IPC
+// namespace: the three ceilings, every segment the kernel lists, which ones
+// are marked for deletion or left unattached, and which processes the maps
+// files can — and cannot — tie to a segment.
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/atop0914/shmwhy/internal/ledger"
+	"github.com/atop0914/shmwhy/internal/limits"
+	"github.com/atop0914/shmwhy/internal/procfs"
+	"github.com/atop0914/shmwhy/internal/sysvipc"
+)
+
+const usageText = `usage: shmwhy [-proc DIR] [-sys DIR]
+
+Reports the System V shared-memory ledger of this IPC namespace: the three
+limits (SHMMAX, SHMALL, SHMMNI), every segment in <proc>/sysvipc/shm, and which
+processes <proc>/<pid>/maps can tie to a segment.
+
+  -proc DIR  procfs root to read (default /proc)
+  -sys DIR   sysctl root to read (default /proc/sys)
+
+exit status: 0 complete, 2 usage error, 3 something could not be read.
+`
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	fsn := flag.NewFlagSet("shmwhy", flag.ContinueOnError)
+	fsn.SetOutput(stderr)
+	proc := fsn.String("proc", "/proc", "procfs root to read")
+	sys := fsn.String("sys", "/proc/sys", "sysctl root to read")
+	fsn.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
+	if err := fsn.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if fsn.NArg() != 0 {
+		_, _ = fmt.Fprintf(stderr, "shmwhy: unexpected argument %q (shmwhy takes no positional arguments)\n", fsn.Arg(0))
+		return 2
+	}
+	if runtime.GOOS != "linux" {
+		_, _ = fmt.Fprintf(stderr, "shmwhy: cannot answer on %s: it reads the Linux /proc and /proc/sys interfaces\n", runtime.GOOS)
+		return 3
+	}
+
+	reader := procfs.Reader{Proc: *proc, Sys: *sys}
+	lim := limits.Shm{
+		MaxBytes:    limits.FromBytes(reader.Sysctl("shmmax")),
+		TotalPages:  limits.FromBytes(reader.Sysctl("shmall")),
+		MaxSegments: limits.FromBytes(reader.Sysctl("shmmni")),
+		PageSize:    os.Getpagesize(),
+	}
+	table, tableErr := reader.ShmTable()
+	rep := ledger.Build(lim, table, tableErr, scanMaps(reader))
+
+	if err := render(stdout, rep); err != nil {
+		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
+		return 3
+	}
+	if !rep.Complete() {
+		return 3
+	}
+	return 0
+}
+
+// scanMaps reads every process's maps body it is allowed to read. A process
+// that vanished between listing and reading is normal churn; anything else is
+// a gap and travels with its reason.
+func scanMaps(r procfs.Reader) ledger.Scan {
+	scan := ledger.Scan{Maps: map[int][]byte{}}
+	pids, err := r.PIDs()
+	if err != nil {
+		scan.Gaps = append(scan.Gaps, ledger.Gap{Reason: err.Error()})
+		return scan
+	}
+	scan.ProcsSeen = len(pids)
+	for _, pid := range pids {
+		data, err := r.Maps(pid)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				scan.Vanished++
+				continue
+			}
+			scan.Gaps = append(scan.Gaps, ledger.Gap{PID: pid, Reason: err.Error()})
+			continue
+		}
+		scan.Maps[pid] = data
+	}
+	return scan
+}
+
+// errWriter remembers the first write error so a report truncated by a closed
+// pipe cannot end with exit 0.
+type errWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (e *errWriter) printf(format string, args ...any) {
+	if e.err != nil {
+		return
+	}
+	_, e.err = fmt.Fprintf(e.w, format, args...)
+}
+
+func (e *errWriter) str(s string) {
+	if e.err != nil {
+		return
+	}
+	_, e.err = io.WriteString(e.w, s)
+}
+
+func render(w io.Writer, rep ledger.Report) error {
+	e := &errWriter{w: w}
+	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
+	renderLimits(e, rep.Limits)
+	renderLedger(e, rep)
+	renderMaps(e, rep.Maps)
+	renderProblems(e, rep.Problems)
+	return e.err
+}
+
+func renderLimits(e *errWriter, lim limits.Shm) {
+	e.str("limits\n")
+	writeQ := func(label, unit string, q limits.Quantity) {
+		if !q.Known {
+			e.printf("  %-7s unknown: %s\n", label, q.Reason)
+			return
+		}
+		e.printf("  %-7s %d %s\n", label, q.Value, unit)
+	}
+	writeQ("shmmax", "bytes", lim.MaxBytes)
+	switch {
+	case !lim.TotalPages.Known:
+		e.printf("  %-7s unknown: %s\n", "shmall", lim.TotalPages.Reason)
+	default:
+		total, saturated, known := lim.TotalBytes()
+		switch {
+		case !known:
+			e.printf("  %-7s %d pages (byte size unknown: page size is not known)\n", "shmall", lim.TotalPages.Value)
+		case saturated:
+			e.printf("  %-7s %d pages = %d bytes (saturated at 2^64-1: the page count does not fit in bytes)\n", "shmall", lim.TotalPages.Value, total)
+		default:
+			e.printf("  %-7s %d pages = %d bytes\n", "shmall", lim.TotalPages.Value, total)
+		}
+	}
+	writeQ("shmmni", "segments", lim.MaxSegments)
+}
+
+func renderLedger(e *errWriter, rep ledger.Report) {
+	e.str("ledger\n")
+	if !rep.TableKnown {
+		e.printf("  unknown: %s\n", rep.TableReason)
+		e.str("  (no segment, byte or holder claim is made)\n")
+		return
+	}
+	t := rep.Totals
+	if t.Segments == 0 {
+		e.str("  no System V shared-memory segments in this IPC namespace\n")
+		return
+	}
+	e.printf("  segments %d, attached %d, marked-for-deletion %d, unattached %d\n",
+		t.Segments, t.Attached, t.MarkedForDeletion, t.Unattached)
+	e.printf("  bytes %d total, %d attached\n", t.Bytes, t.AttachedBytes)
+	table, err := renderSegmentTable(rep.Rows)
+	if err != nil {
+		if e.err == nil {
+			e.err = err
+		}
+		return
+	}
+	e.str(table)
+	uidTable, err := renderUIDTable(rep.ByUID)
+	if err != nil {
+		if e.err == nil {
+			e.err = err
+		}
+		return
+	}
+	e.str(uidTable)
+}
+
+func renderSegmentTable(rows []ledger.SegmentRow) (string, error) {
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, "  shmid\tkey\tsize\tnattch\tperms\tstate\tholders"); err != nil {
+		return "", err
+	}
+	for _, row := range rows {
+		s := row.Segment
+		if _, err := fmt.Fprintf(tw, "  %d\t0x%s\t%d\t%d\t%04o\t%s\t%s\n",
+			s.ShmID, s.HexKey(), s.Size, s.NAttch, s.Mode, segmentState(s), holdersText(row)); err != nil {
+			return "", err
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func renderUIDTable(rows []ledger.UIDRow) (string, error) {
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, "  by uid"); err != nil {
+		return "", err
+	}
+	if _, err := fmt.Fprintln(tw, "    uid\tsegments\tattached\tbytes\tattached bytes"); err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if _, err := fmt.Fprintf(tw, "    %d\t%d\t%d\t%d\t%d\n", r.UID, r.Segments, r.Attached, r.Bytes, r.AttachedBytes); err != nil {
+			return "", err
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func segmentState(s sysvipc.Segment) string {
+	if s.Dest() {
+		return "marked-for-deletion"
+	}
+	if s.NAttch > 0 {
+		return "attached"
+	}
+	return "unattached"
+}
+
+func holdersText(row ledger.SegmentRow) string {
+	if !row.Attributed {
+		return row.Note
+	}
+	if len(row.Holders) == 0 {
+		return "none seen"
+	}
+	return pidsText(row.Holders)
+}
+
+func pidsText(pids []int) string {
+	parts := make([]string, len(pids))
+	for i, pid := range pids {
+		parts[i] = "pid " + strconv.Itoa(pid)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func renderMaps(e *errWriter, m ledger.MapSummary) {
+	e.str("maps\n")
+	if m.ListReason != "" {
+		e.printf("  processes: unknown: %s\n", m.ListReason)
+	} else {
+		e.printf("  processes: %d seen, %d readable, %d vanished, %d unreadable\n",
+			m.ProcsSeen, m.ProcsRead, m.ProcsVanished, m.ProcsUnreadable)
+	}
+	if m.PrivateMappings == 0 {
+		e.str("  private-key mappings: none\n")
+	} else {
+		e.printf("  private-key mappings: %d in %s (all named /SYSV00000000; cannot be tied to one shmid)\n",
+			m.PrivateMappings, pidsText(m.PrivateHolders))
+	}
+	for _, ref := range m.RemovedRefs {
+		e.printf("  removed-key mappings: %d in %s name key 0x%08x, which no table row has (a removed segment stops recording its key)\n",
+			ref.Mappings, pidsText(ref.PIDs), ref.Key)
+	}
+}
+
+func renderProblems(e *errWriter, problems []string) {
+	if len(problems) == 0 {
+		return
+	}
+	e.str("incomplete\n")
+	for _, p := range problems {
+		e.printf("  - %s\n", p)
+	}
+}
