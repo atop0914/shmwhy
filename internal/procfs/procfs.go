@@ -5,6 +5,7 @@
 package procfs
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -55,4 +56,69 @@ func (r Reader) PIDs() ([]int, error) {
 // Maps reads <proc>/<pid>/maps.
 func (r Reader) Maps(pid int) ([]byte, error) {
 	return os.ReadFile(filepath.Join(r.Proc, strconv.Itoa(pid), "maps"))
+}
+
+// MountInfo reads <proc>/self/mountinfo. The kernel prints the mount table of
+// the reading process's mount namespace there.
+func (r Reader) MountInfo() ([]byte, error) {
+	return os.ReadFile(filepath.Join(r.Proc, "self", "mountinfo"))
+}
+
+// FSStat is the raw statfs(2) answer: block and inode counts before any
+// multiplication by Bsize.
+type FSStat struct {
+	Blocks, Bfree, Bavail uint64
+	Files, Ffree          uint64
+	Bsize                 uint64
+}
+
+// EntryKind classifies a directory entry without following symbolic links.
+type EntryKind string
+
+const (
+	KindRegular EntryKind = "regular"
+	KindSymlink EntryKind = "symlink"
+	KindDir     EntryKind = "dir"
+	KindOther   EntryKind = "other"
+)
+
+// DirEntry is one entry of a directory, measured on the entry itself: a
+// symlink is not followed, so its Size is the length of the link text.
+type DirEntry struct {
+	Name string
+	Size uint64
+	Kind EntryKind
+}
+
+// ReadDir lists path in name order. A symlink is reported with its own lstat
+// metadata, never its target's. Any failure to read the directory or one of
+// its entries is an error, not an empty list.
+func ReadDir(path string) ([]DirEntry, error) {
+	ents, err := os.ReadDir(path)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]DirEntry, 0, len(ents))
+	for _, e := range ents {
+		info, err := e.Info()
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		mode := info.Mode()
+		kind := KindOther
+		switch {
+		case mode.IsRegular():
+			kind = KindRegular
+		case mode&os.ModeSymlink != 0:
+			kind = KindSymlink
+		case mode.IsDir():
+			kind = KindDir
+		}
+		var size uint64
+		if info.Size() > 0 {
+			size = uint64(info.Size())
+		}
+		out = append(out, DirEntry{Name: e.Name(), Size: size, Kind: kind})
+	}
+	return out, nil
 }
