@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -111,5 +112,143 @@ func TestRealSysVSegmentLifecycle(t *testing.T) {
 	}
 	if strings.Contains(out, "0x"+hexKey) || strings.Contains(out, "key 0x"+hexKey) {
 		t.Errorf("after the last detach the old key name must no longer appear anywhere\n--- output ---\n%s", out)
+	}
+}
+
+type realReport struct {
+	out   string
+	code  int
+	used  uint64
+	files int
+	bytes uint64
+}
+
+// runRealReport runs the real binary code path against the live /proc and
+// /dev/shm and pulls the POSIX numbers back out of the printed lines.
+func runRealReport(t *testing.T, step string) realReport {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	code := run(nil, &out, &errBuf)
+	if code != 0 && code != 3 {
+		t.Fatalf("%s: exit = %d, want 0 or 3; stderr=%s\n%s", step, code, errBuf.String(), out.String())
+	}
+	o := out.String()
+	cm := capacityRE.FindStringSubmatch(o)
+	if cm == nil {
+		t.Fatalf("%s: no capacity line\n--- output ---\n%s", step, o)
+	}
+	em := entriesRE.FindStringSubmatch(o)
+	if em == nil {
+		t.Fatalf("%s: no directory line\n--- output ---\n%s", step, o)
+	}
+	used, err := strconv.ParseUint(cm[3], 10, 64)
+	if err != nil {
+		t.Fatalf("%s: used %q: %v", step, cm[3], err)
+	}
+	files, err := strconv.Atoi(em[1])
+	if err != nil {
+		t.Fatalf("%s: files %q: %v", step, em[1], err)
+	}
+	apparent, err := strconv.ParseUint(em[5], 10, 64)
+	if err != nil {
+		t.Fatalf("%s: apparent bytes %q: %v", step, em[5], err)
+	}
+	return realReport{out: o, code: code, used: used, files: files, bytes: apparent}
+}
+
+// TestRealDevShmWriteVisibleInPosixSection writes a real file into the real
+// /dev/shm: the directory listing must grow by one file and N bytes, the
+// statfs used count must grow by at least N (rounded up to whole blocks),
+// and removing the file must restore the listing.
+func TestRealDevShmWriteVisibleInPosixSection(t *testing.T) {
+	base := runRealReport(t, "baseline")
+	for _, want := range []string{
+		"posix shared memory (/dev/shm; a separate ledger:",
+		"  mountpoint /dev/shm: fstype tmpfs, source ",
+		"  note: unlinked-but-open files are not in this directory listing and are not counted here\n",
+	} {
+		if !strings.Contains(base.out, want) {
+			t.Fatalf("baseline missing %q\n--- output ---\n%s", want, base.out)
+		}
+	}
+
+	const n = 8192
+	path := filepath.Join("/dev/shm", fmt.Sprintf("shmwhy-day2-%d.bin", os.Getpid()))
+	if err := os.WriteFile(path, make([]byte, n), 0o600); err != nil {
+		t.Fatalf("write %s in /dev/shm: %v", path, err)
+	}
+	defer func() { _ = os.Remove(path) }()
+
+	withFile := runRealReport(t, "with-file")
+	if withFile.files != base.files+1 {
+		t.Errorf("files = %d, want baseline %d + 1\n--- output ---\n%s", withFile.files, base.files, withFile.out)
+	}
+	if withFile.bytes != base.bytes+n {
+		t.Errorf("apparent bytes = %d, want baseline %d + %d", withFile.bytes, base.bytes, n)
+	}
+	if withFile.used < base.used+n {
+		t.Errorf("statfs used = %d, want at least baseline %d + %d (whole blocks)", withFile.used, base.used, n)
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove %s: %v", path, err)
+	}
+	after := runRealReport(t, "after-remove")
+	if after.files != base.files || after.bytes != base.bytes {
+		t.Errorf("listing after remove = %d files / %d bytes, want baseline %d / %d", after.files, after.bytes, base.files, base.bytes)
+	}
+	if after.used+n > withFile.used {
+		t.Errorf("used after remove = %d, want at least %d less than %d", after.used, n, withFile.used)
+	}
+}
+
+// TestRealDevShmUnlinkedOpenFileNotListedButHoldsSpace pins the Day 2
+// boundary on a real tmpfs: an open file that was unlinked is not in the
+// directory listing, yet its pages still count in statfs used. The report
+// must therefore print the disclosure, and closing the file must give the
+// space back.
+func TestRealDevShmUnlinkedOpenFileNotListedButHoldsSpace(t *testing.T) {
+	base := runRealReport(t, "baseline")
+	const n = 8192
+	path := filepath.Join("/dev/shm", fmt.Sprintf("shmwhy-day2-unlinked-%d.bin", os.Getpid()))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatalf("create %s: %v", path, err)
+	}
+	unlinked := false
+	defer func() {
+		if !unlinked {
+			_ = os.Remove(path)
+		}
+		_ = f.Close()
+	}()
+	if _, err := f.Write(make([]byte, n)); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("unlink %s while open: %v", path, err)
+	}
+	unlinked = true
+
+	during := runRealReport(t, "unlinked-open")
+	if during.files != base.files {
+		t.Errorf("a plain directory listing must not count an unlinked-but-open file: files = %d, baseline %d", during.files, base.files)
+	}
+	if during.used < base.used+n {
+		t.Errorf("statfs used = %d, want at least baseline %d + %d: the unlinked file still holds pages", during.used, base.used, n)
+	}
+	if !strings.Contains(during.out, "  note: unlinked-but-open files are not in this directory listing and are not counted here\n") {
+		t.Errorf("unlinked-open disclosure missing\n--- output ---\n%s", during.out)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	after := runRealReport(t, "after-close")
+	if after.used+n > during.used {
+		t.Errorf("closing the unlinked file freed less than %d bytes: used %d -> %d", n, during.used, after.used)
+	}
+	if after.files != base.files {
+		t.Errorf("files after close = %d, want baseline %d", after.files, base.files)
 	}
 }

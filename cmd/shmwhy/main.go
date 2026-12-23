@@ -1,7 +1,7 @@
-// Command shmwhy explains the System V shared-memory ledger of this IPC
-// namespace: the three ceilings, every segment the kernel lists, which ones
-// are marked for deletion or left unattached, and which processes the maps
-// files can — and cannot — tie to a segment.
+// Command shmwhy explains why shared memory is full: the System V ledger of
+// this IPC namespace (three ceilings, every segment, who maps what) and the
+// separate POSIX /dev/shm ledger (tmpfs capacity, the declared size= option,
+// the directory listing).
 package main
 
 import (
@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -18,18 +19,21 @@ import (
 
 	"github.com/atop0914/shmwhy/internal/ledger"
 	"github.com/atop0914/shmwhy/internal/limits"
+	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/procfs"
 	"github.com/atop0914/shmwhy/internal/sysvipc"
 )
 
-const usageText = `usage: shmwhy [-proc DIR] [-sys DIR]
+const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR]
 
-Reports the System V shared-memory ledger of this IPC namespace: the three
-limits (SHMMAX, SHMALL, SHMMNI), every segment in <proc>/sysvipc/shm, and which
-processes <proc>/<pid>/maps can tie to a segment.
+Reports the System V shared-memory ledger of this IPC namespace (the three
+limits, every segment in <proc>/sysvipc/shm, and which processes
+<proc>/<pid>/maps can tie to a segment) and, separately, the POSIX /dev/shm
+ledger (statfs capacity, the declared size= option, the directory listing).
 
-  -proc DIR  procfs root to read (default /proc)
-  -sys DIR   sysctl root to read (default /proc/sys)
+  -proc DIR    procfs root to read (default /proc)
+  -sys DIR     sysctl root to read (default /proc/sys)
+  -devshm DIR  POSIX shared-memory directory to measure (default /dev/shm)
 
 exit status: 0 complete, 2 usage error, 3 something could not be read.
 `
@@ -43,6 +47,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fsn.SetOutput(stderr)
 	proc := fsn.String("proc", "/proc", "procfs root to read")
 	sys := fsn.String("sys", "/proc/sys", "sysctl root to read")
+	devshm := fsn.String("devshm", "/dev/shm", "POSIX shared-memory directory to measure")
 	fsn.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
 	if err := fsn.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -68,15 +73,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	table, tableErr := reader.ShmTable()
 	rep := ledger.Build(lim, table, tableErr, scanMaps(reader))
+	pos := measurePosix(reader, filepath.Clean(*devshm))
 
-	if err := render(stdout, rep); err != nil {
+	if err := render(stdout, rep, pos); err != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
 		return 3
 	}
-	if !rep.Complete() {
+	if !rep.Complete() || !pos.Complete() {
 		return 3
 	}
 	return 0
+}
+
+// measurePosix collects the POSIX /dev/shm inputs. Each read keeps its own
+// error so one unreadable piece never turns another into a zero claim.
+func measurePosix(r procfs.Reader, devshm string) posixshm.Report {
+	in := posixshm.Input{DevShm: devshm}
+	in.FS, in.StatErr = procfs.StatFS(devshm)
+	in.MountInfo, in.MountInfoErr = r.MountInfo()
+	in.Entries, in.EntriesErr = procfs.ReadDir(devshm)
+	return posixshm.Build(in)
 }
 
 // scanMaps reads every process's maps body it is allowed to read. A process
@@ -126,14 +142,77 @@ func (e *errWriter) str(s string) {
 	_, e.err = io.WriteString(e.w, s)
 }
 
-func render(w io.Writer, rep ledger.Report) error {
+func render(w io.Writer, rep ledger.Report, pos posixshm.Report) error {
 	e := &errWriter{w: w}
 	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
 	renderLimits(e, rep.Limits)
 	renderLedger(e, rep)
 	renderMaps(e, rep.Maps)
-	renderProblems(e, rep.Problems)
+	renderPosix(e, pos)
+	problems := append(append([]string{}, rep.Problems...), pos.Problems...)
+	renderProblems(e, problems)
 	return e.err
+}
+
+func satNote(saturated bool) string {
+	if saturated {
+		return " (saturated at 2^64-1)"
+	}
+	return ""
+}
+
+func renderPosix(e *errWriter, pos posixshm.Report) {
+	e.printf("posix shared memory (%s; a separate ledger: SysV bytes are not counted here and these bytes are not in the SysV totals)\n", pos.DevShm)
+	e.str("mount\n")
+	switch {
+	case pos.MountErr != "":
+		e.printf("  mountinfo unknown: %s\n", pos.MountErr)
+	case pos.Mount.Found && pos.Mount.Reason != "":
+		e.printf("  mountpoint %s: unknown: %s\n", pos.DevShm, pos.Mount.Reason)
+	case !pos.Mount.Found:
+		e.printf("  mountpoint %s: not listed in mountinfo\n", pos.DevShm)
+	default:
+		e.printf("  mountpoint %s: fstype %s, source %s\n", pos.Mount.MountPoint, pos.Mount.Fstype, pos.Mount.Source)
+		renderDeclaredSize(e, pos.Compare)
+	}
+	e.str("capacity (statfs)\n")
+	if !pos.Stat.Known {
+		e.printf("  unknown: %s\n", pos.Stat.Reason)
+	} else {
+		st := pos.Stat
+		e.printf("  total %d bytes%s, used %d bytes%s, avail %d bytes%s (block size %d)\n",
+			st.Total, satNote(st.TotalSat), st.Used, satNote(st.UsedSat), st.Avail, satNote(st.AvailSat), st.Bsize)
+		e.printf("  inodes: %d used, %d free, %d total\n", st.InodesUsed, st.InodesFree, st.InodesTotal)
+	}
+	e.printf("directory (%s)\n", pos.DevShm)
+	if !pos.Entries.Known {
+		e.printf("  unknown: %s\n", pos.Entries.Reason)
+	} else {
+		en := pos.Entries
+		e.printf("  %d files, %d symlinks (not followed; lstat size counted), %d directories, %d other; apparent bytes %d%s (regular files and symlink lstat sizes; other entries are not counted)\n",
+			en.Files, en.Symlinks, en.Dirs, en.Other, en.Bytes, satNote(en.BytesSat))
+	}
+	e.printf("  note: %s\n", posixshm.EntriesDisclosure)
+}
+
+func renderDeclaredSize(e *errWriter, c posixshm.SizeCompare) {
+	switch c.State {
+	case posixshm.SizeNotTmpfs:
+		e.printf("  size= option: not applicable (fstype %s is not tmpfs; no size= default is assumed)\n", c.Fstype)
+	case posixshm.SizeNotDeclared:
+		e.str("  size=: not declared in the mount options\n")
+	case posixshm.SizeUnconvertible:
+		e.printf("  size=%s: declared but not a byte count (cannot compare with the statfs total)\n", c.DeclaredText)
+	case posixshm.SizeStatUnknown:
+		e.printf("  size=%s: declared but the statfs total is unknown (cannot compare)\n", c.DeclaredText)
+	case posixshm.SizeEqual:
+		e.printf("  size=%s = %d bytes: matches the statfs total %d\n", c.DeclaredText, c.DeclaredBytes, c.MeasuredTotal)
+	case posixshm.SizeDiffers:
+		e.printf("  size=%s = %d bytes: differs from the statfs total %d%s (size= is a declared value, not a hard ceiling)\n",
+			c.DeclaredText, c.DeclaredBytes, c.MeasuredTotal, satNote(c.MeasuredSat))
+	default:
+		e.str("  size=: not compared\n")
+	}
 }
 
 func renderLimits(e *errWriter, lim limits.Shm) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -27,17 +28,29 @@ func writeFile(t *testing.T, path, content string) {
 }
 
 type fixture struct {
-	proc string
-	sys  string
+	proc   string
+	sys    string
+	devshm string
+}
+
+// mountLine formats one mountinfo line for a mount point.
+func mountLine(mountPoint, fstype, source, super string) string {
+	return fmt.Sprintf("100 99 0:51 / %s rw,relatime - %s %s %s", mountPoint, fstype, source, super)
 }
 
 // newFixture builds a captured procfs/sysctl tree: three segments (named
-// attached, removed attached, private unattached) and two readable processes.
+// attached, removed attached, private unattached) and two readable processes,
+// plus a POSIX devshm directory and a mountinfo line naming it as tmpfs.
 func newFixture(t *testing.T) fixture {
 	t.Helper()
 	root := t.TempDir()
 	proc := filepath.Join(root, "proc")
 	sys := filepath.Join(root, "sys")
+	devshm := filepath.Join(root, "devshm")
+	if err := os.MkdirAll(devshm, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(proc, "self", "mountinfo"), mountLine(devshm, "tmpfs", "shm", "rw")+"\n")
 
 	table := strings.Join([]string{
 		testHeader,
@@ -62,10 +75,12 @@ func newFixture(t *testing.T) fixture {
 	writeFile(t, filepath.Join(sys, "kernel", "shmall"), "268435456\n")
 	writeFile(t, filepath.Join(sys, "kernel", "shmmni"), "4096\n")
 
-	return fixture{proc: proc, sys: sys}
+	return fixture{proc: proc, sys: sys, devshm: devshm}
 }
 
-func (f fixture) args() []string { return []string{"-proc", f.proc, "-sys", f.sys} }
+func (f fixture) args() []string {
+	return []string{"-proc", f.proc, "-sys", f.sys, "-devshm", f.devshm}
+}
 
 func mustMatch(t *testing.T, out, pattern string) {
 	t.Helper()
@@ -113,14 +128,20 @@ func TestRunCompleteReport(t *testing.T) {
 func TestRunFlagOrderDoesNotMatter(t *testing.T) {
 	f := newFixture(t)
 	var a, b, errA, errB bytes.Buffer
-	if code := run([]string{"-proc", f.proc, "-sys", f.sys}, &a, &errA); code != 0 {
+	if code := run([]string{"-proc", f.proc, "-sys", f.sys, "-devshm", f.devshm}, &a, &errA); code != 0 {
 		t.Fatalf("proc-first exit = %d: %s", code, errA.String())
 	}
-	if code := run([]string{"-sys", f.sys, "-proc", f.proc}, &b, &errB); code != 0 {
+	if code := run([]string{"-devshm", f.devshm, "-sys", f.sys, "-proc", f.proc}, &b, &errB); code != 0 {
 		t.Fatalf("sys-first exit = %d: %s", code, errB.String())
 	}
 	if a.String() != b.String() {
-		t.Errorf("flag order changed the report:\n--- proc-first ---\n%s\n--- sys-first ---\n%s", a.String(), b.String())
+		// statfs is a live measurement: the host filesystem can change a few
+		// blocks between the two runs, so compare everything but the two
+		// dynamic capacity lines.
+		dyn := regexp.MustCompile(`(?m)^  (total \d+ bytes.*|inodes: .*)$`)
+		if dyn.ReplaceAllString(a.String(), "") != dyn.ReplaceAllString(b.String(), "") {
+			t.Errorf("flag order changed the report:\n--- proc-first ---\n%s\n--- sys-first ---\n%s", a.String(), b.String())
+		}
 	}
 }
 
