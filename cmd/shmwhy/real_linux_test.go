@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -12,6 +13,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/atop0914/shmwhy/internal/limits"
+	"github.com/atop0914/shmwhy/internal/procfs"
+	"github.com/atop0914/shmwhy/internal/sysvipc"
 )
 
 const (
@@ -251,4 +256,163 @@ func TestRealDevShmUnlinkedOpenFileNotListedButHoldsSpace(t *testing.T) {
 	if after.files != base.files {
 		t.Errorf("files after close = %d, want baseline %d", after.files, base.files)
 	}
+}
+
+// wantReport runs the real code path with -want N against the live /proc and
+// /dev/shm.
+func wantReport(t *testing.T, n uint64) (string, int) {
+	t.Helper()
+	var out, errBuf bytes.Buffer
+	code := run([]string{"-want", strconv.FormatUint(n, 10)}, &out, &errBuf)
+	if code != 0 && code != 1 && code != 3 {
+		t.Fatalf("-want %d: exit = %d, want 0/1/3; stderr=%s\n%s", n, code, errBuf.String(), out.String())
+	}
+	return out.String(), code
+}
+
+func wantLine(t *testing.T, out, prefix string) string {
+	t.Helper()
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	t.Fatalf("no %q line\n--- output ---\n%s", prefix, out)
+	return ""
+}
+
+// TestRealWantDevShmBoundary pins the POSIX verdict to the live /dev/shm
+// statfs answer: a request exactly equal to avail must not be blocked, and
+// one byte more must be blocked by exactly one byte.
+func TestRealWantDevShmBoundary(t *testing.T) {
+	raw, err := procfs.StatFS("/dev/shm")
+	if err != nil {
+		t.Fatalf("StatFS(/dev/shm): %v", err)
+	}
+	avail, sat := testMulSat(raw.Bavail, raw.Bsize)
+	if sat {
+		// A saturated avail is a lower bound above every 64-bit request.
+		out, _ := wantReport(t, math.MaxUint64)
+		posix := wantLine(t, out, "  posix: ")
+		if !strings.HasPrefix(posix, "  posix: fits: statfs avail is saturated at 2^64-1 bytes") {
+			t.Fatalf("saturated avail must fit every request: %q", posix)
+		}
+		return
+	}
+	if avail == math.MaxUint64 {
+		t.Fatalf("live /dev/shm avail equals 2^64-1 without saturating; cannot ask for avail+1")
+	}
+
+	out, _ := wantReport(t, avail)
+	posix := wantLine(t, out, "  posix: ")
+	wantFits := fmt.Sprintf("  posix: fits: statfs avail %d bytes >= the requested %d bytes", avail, avail)
+	if posix != wantFits {
+		t.Errorf("request equal to avail = %q, want %q", posix, wantFits)
+	}
+	if strings.Contains(posix, "blocked") {
+		t.Errorf("request equal to avail must not be blocked: %q", posix)
+	}
+
+	out, _ = wantReport(t, avail+1)
+	posix = wantLine(t, out, "  posix: ")
+	wantBlocked := fmt.Sprintf("  posix: blocked: statfs avail is %d bytes, less than the requested %d bytes (short by 1 byte)", avail, avail+1)
+	if posix != wantBlocked {
+		t.Errorf("request one byte over avail = %q, want %q", posix, wantBlocked)
+	}
+}
+
+// TestRealWantSysVAggreesWithLiveSysctls reads the three live sysctl files
+// and the live shm table itself, derives the expected System V verdict for a
+// 1-byte request, and demands the printed verdict match it. On this
+// container shmall is 18446744073692774399 pages, which saturates when
+// multiplied by the page size, so the verdict must be unknown and must not
+// say fits.
+func TestRealWantSysVAggreesWithLiveSysctls(t *testing.T) {
+	ps := uint64(os.Getpagesize())
+	readQ := func(name string) (uint64, bool) {
+		data, err := os.ReadFile("/proc/sys/kernel/" + name)
+		if err != nil {
+			return 0, false
+		}
+		v, err := limits.ParseUint(string(data))
+		if err != nil {
+			return 0, false
+		}
+		return v, true
+	}
+	shmmax, maxOK := readQ("shmmax")
+	shmall, allOK := readQ("shmall")
+	shmmni, mniOK := readQ("shmmni")
+
+	var segs int
+	var usedBytes uint64
+	tableOK := false
+	if data, err := os.ReadFile("/proc/sysvipc/shm"); err == nil {
+		if parsed, err := sysvipc.ParseShmTable(data); err == nil {
+			tableOK = true
+			segs = len(parsed)
+			for _, s := range parsed {
+				usedBytes += s.Size
+			}
+		}
+	}
+
+	const n = 1
+	saturated := allOK && ps > 0 && shmall > math.MaxUint64/ps
+	totalKnown := allOK && ps > 0 && !saturated
+
+	blocked := maxOK && shmmax < n
+	if tableOK && mniOK && uint64(segs) >= shmmni {
+		blocked = true
+	}
+	if tableOK && totalKnown {
+		total := shmall * ps
+		room := uint64(0)
+		if usedBytes < total {
+			room = total - usedBytes
+		}
+		if room < n {
+			blocked = true
+		}
+	}
+	unknown := !maxOK || !allOK || ps <= 0 || saturated || !mniOK || !tableOK
+	expected := "fits"
+	if blocked {
+		expected = "blocked"
+	} else if unknown {
+		expected = "unknown"
+	}
+
+	out, code := wantReport(t, n)
+	sysv := wantLine(t, out, "  sysv: ")
+	gotState := strings.TrimPrefix(sysv, "  sysv: ")
+	if i := strings.IndexByte(gotState, ':'); i >= 0 {
+		gotState = gotState[:i]
+	}
+	if gotState != expected {
+		t.Errorf("sysv verdict = %q, want %q (shmmax=%d known=%v shmall=%d known=%v saturated=%v shmmni=%d known=%v segments=%d table=%v bytes=%d)\n--- output ---\n%s",
+			gotState, expected, shmmax, maxOK, shmall, allOK, saturated, shmmni, mniOK, segs, tableOK, usedBytes, out)
+	}
+	if expected == "unknown" && !blocked {
+		if strings.Contains(sysv, "fits") {
+			t.Errorf("unknown sysv verdict must not say fits: %q", sysv)
+		}
+		if code != 3 {
+			t.Errorf("unknown verdict exit = %d, want 3", code)
+		}
+	}
+	if saturated && !blocked {
+		wantSub := fmt.Sprintf("shmall %d pages of %d bytes saturate at 2^64-1 bytes", shmall, ps)
+		if !strings.Contains(sysv, wantSub) {
+			t.Errorf("saturated shmall disclosure missing: %q", sysv)
+		}
+	}
+	if blocked && maxOK && shmmax < n {
+		wantSub := fmt.Sprintf("shmmax is %d bytes", shmmax)
+		if !strings.Contains(sysv, wantSub) {
+			t.Errorf("blocked sysv verdict must name the measured shmmax: %q", sysv)
+		}
+	}
+	t.Logf("live sysctls: shmmax=%d(known=%v) shmall=%d(known=%v) saturated=%v shmmni=%d(known=%v) ps=%d segments=%d bytes=%d table=%v -> %s",
+		shmmax, maxOK, shmall, allOK, saturated, shmmni, mniOK, ps, segs, usedBytes, tableOK, sysv)
 }

@@ -22,9 +22,10 @@ import (
 	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/procfs"
 	"github.com/atop0914/shmwhy/internal/sysvipc"
+	"github.com/atop0914/shmwhy/internal/want"
 )
 
-const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR]
+const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N]
 
 Reports the System V shared-memory ledger of this IPC namespace (the three
 limits, every segment in <proc>/sysvipc/shm, and which processes
@@ -34,8 +35,13 @@ ledger (statfs capacity, the declared size= option, the directory listing).
   -proc DIR    procfs root to read (default /proc)
   -sys DIR     sysctl root to read (default /proc/sys)
   -devshm DIR  POSIX shared-memory directory to measure (default /dev/shm)
+  -want N      judge whether a new N-byte System V segment and a new N-byte
+               /dev/shm file would fit, each ledger separately (N is a
+               positive decimal byte count)
 
-exit status: 0 complete, 2 usage error, 3 something could not be read.
+exit status: 0 complete (with -want: every ledger fits), 1 with -want: a
+ledger is certainly blocked, 2 usage error, 3 something could not be read or
+a ledger verdict is unknown.
 `
 
 func main() {
@@ -48,6 +54,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	proc := fsn.String("proc", "/proc", "procfs root to read")
 	sys := fsn.String("sys", "/proc/sys", "sysctl root to read")
 	devshm := fsn.String("devshm", "/dev/shm", "POSIX shared-memory directory to measure")
+	var wantOpt wantFlag
+	fsn.Var(&wantOpt, "want", "bytes a new System V segment or a new /dev/shm file would need (positive decimal)")
 	fsn.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
 	if err := fsn.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -75,14 +83,68 @@ func run(args []string, stdout, stderr io.Writer) int {
 	rep := ledger.Build(lim, table, tableErr, scanMaps(reader))
 	pos := measurePosix(reader, filepath.Clean(*devshm))
 
-	if err := render(stdout, rep, pos); err != nil {
+	var wres *want.Result
+	if wantOpt.set {
+		r := want.Judge(wantOpt.n, rep, pos)
+		wres = &r
+	}
+
+	if err := render(stdout, rep, pos, wres); err != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
 		return 3
 	}
+	code := 0
 	if !rep.Complete() || !pos.Complete() {
-		return 3
+		code = 3
 	}
-	return 0
+	if wres != nil {
+		// Exit codes 0 < 1 < 3 are already in severity order: a report or
+		// verdict that could not be read outranks a certain block.
+		if c := wres.ExitCode(); c > code {
+			code = c
+		}
+	}
+	return code
+}
+
+// wantFlag is the -want option. A flag.Value keeps an absent flag
+// distinguishable from "-want=" (an empty value), which is a usage error
+// rather than a request that is silently ignored.
+type wantFlag struct {
+	set bool
+	n   uint64
+}
+
+func (w *wantFlag) String() string { return "" }
+
+func (w *wantFlag) Set(s string) error {
+	n, err := parseWantBytes(s)
+	if err != nil {
+		return err
+	}
+	w.set, w.n = true, n
+	return nil
+}
+
+// parseWantBytes accepts only a plain positive decimal byte count: no sign,
+// no units, no hex, no whitespace, no zero and nothing above uint64.
+func parseWantBytes(s string) (uint64, error) {
+	if s == "" {
+		return 0, errors.New("want a positive decimal byte count, got an empty value")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("%q is not a plain decimal byte count", s)
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%q does not fit in 64 bits", s)
+	}
+	if n == 0 {
+		return 0, errors.New("byte count must be greater than zero")
+	}
+	return n, nil
 }
 
 // measurePosix collects the POSIX /dev/shm inputs. Each read keeps its own
@@ -142,16 +204,30 @@ func (e *errWriter) str(s string) {
 	_, e.err = io.WriteString(e.w, s)
 }
 
-func render(w io.Writer, rep ledger.Report, pos posixshm.Report) error {
+func render(w io.Writer, rep ledger.Report, pos posixshm.Report, wres *want.Result) error {
 	e := &errWriter{w: w}
 	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
 	renderLimits(e, rep.Limits)
 	renderLedger(e, rep)
 	renderMaps(e, rep.Maps)
 	renderPosix(e, pos)
+	if wres != nil {
+		renderWant(e, wres)
+	}
 	problems := append(append([]string{}, rep.Problems...), pos.Problems...)
 	renderProblems(e, problems)
 	return e.err
+}
+
+// renderWant prints the two verdicts side by side without ever combining
+// them: the System V and /dev/shm ledgers are different budgets.
+func renderWant(e *errWriter, r *want.Result) {
+	e.printf("want %d bytes (a new System V segment and a new /dev/shm file, judged separately: the two ledgers are never added together)\n", r.Bytes)
+	e.printf("  sysv: %s\n", r.SysV.Describe())
+	e.printf("  posix: %s\n", r.Posix.Describe())
+	if r.Posix.Note != "" {
+		e.printf("  posix size= note: %s\n", r.Posix.Note)
+	}
 }
 
 func satNote(saturated bool) string {
