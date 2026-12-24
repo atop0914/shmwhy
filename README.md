@@ -8,22 +8,33 @@ and what leaked.
 `/proc/self/mountinfo`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 2 of 12**. Today covers the System V ledger and the POSIX
-`/dev/shm` ledger (capacity, the declared `size=` option, the directory
-listing). `-want`, `-probe`, the file-level ledger and JSON arrive in the next
-days. What is printed below is what the binary does today.
+Status: **Day 3 of 12**. Today adds `-want N`: whether a new N-byte System V
+segment and a new N-byte `/dev/shm` file would fit, judged separately with a
+three-state verdict (fits / blocked / unknown). `-probe`, the file-level
+ledger and JSON arrive in the next days. What is printed below is what the
+binary does today.
 
 ## Usage
 
 ```
-shmwhy [-proc DIR] [-sys DIR] [-devshm DIR]
+shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N]
 ```
 
 - `-proc DIR` — procfs root to read (default `/proc`)
 - `-sys DIR` — sysctl root to read (default `/proc/sys`)
 - `-devshm DIR` — POSIX shared-memory directory to measure (default `/dev/shm`)
+- `-want N` — judge whether a new N-byte System V segment and a new N-byte
+  `/dev/shm` file would fit, each ledger separately. N is a plain positive
+  decimal byte count (anything else is a usage error).
 
-Exit status: `0` complete, `2` usage error, `3` something could not be read.
+Exit status without `-want`: `0` complete, `2` usage error, `3` something
+could not be read.
+
+Exit status with `-want`: `0` both ledgers fit, `1` a ledger is certainly
+blocked (and neither is unknown), `2` usage error, `3` a ledger verdict is
+unknown or the report itself is incomplete. `unknown` outranks `blocked`
+(`3 > 1 > 0`); a report that could not be read keeps exit 3 even when a
+known ceiling already says blocked.
 
 The POSIX section is printed after the System V sections (limits, ledger,
 maps) because the capacity is the second ledger, not a column of the first.
@@ -41,6 +52,57 @@ directory (/dev/shm)
   0 files, 0 symlinks (not followed; lstat size counted), 0 directories, 0 other; apparent bytes 0 (regular files and symlink lstat sizes; other entries are not counted)
   note: unlinked-but-open files are not in this directory listing and are not counted here
 ```
+
+## `-want N`: would another N bytes fit?
+
+`-want N` answers one question per ledger: would a new N-byte System V
+segment fit, and would a new N-byte file in `/dev/shm` fit? The two ledgers
+are different budgets, so the section prints two verdicts that are never
+added together:
+
+- `fits` — every input needed was read and every ceiling has room for N;
+- `blocked` — a known ceiling is certainly too small, with the exact
+  shortfall;
+- `unknown` — an input needed for a `fits` conclusion could not be read or
+  converted. `unknown` is never turned into `fits`.
+
+In this container `shmall` is `18446744073692774399` pages, whose byte product
+saturates, so the System V verdict is `unknown` while the POSIX verdict is
+computed from the 64 MiB `/dev/shm` statfs:
+
+```
+$ shmwhy -want 67108864          # exactly the 64 MiB /dev/shm avail
+want 67108864 bytes (a new System V segment and a new /dev/shm file, judged separately: the two ledgers are never added together)
+  sysv: unknown: shmall 18446744073692774399 pages of 4096 bytes saturate at 2^64-1 bytes, so the room left under it cannot be computed
+  posix: fits: statfs avail 67108864 bytes >= the requested 67108864 bytes
+  posix size= note: the mount declares size=65536k = 67108864 bytes; size= is a declared value, not a hard ceiling, and does not change this verdict
+```
+
+One byte more flips only the POSIX verdict:
+
+```
+$ shmwhy -want 67108865
+  posix: blocked: statfs avail is 67108864 bytes, less than the requested 67108865 bytes (short by 1 byte)
+```
+
+Rules the verdicts follow:
+
+- **System V judges a new segment against all three ceilings.** `shmmax < N`
+  blocks (`shmmax`); the room left under `shmall` (shmall bytes minus bytes
+  already in the table) `< N` blocks (`shmall`); `segments >= shmmni` blocks
+  (`shmmni`, one more free slot). Every blocked ceiling is listed with its
+  shortfall. A certain block from a known ceiling wins over an unknown input
+  on another ceiling.
+- **Unknown SysV inputs:** any of the three limits unreadable, the shmall
+  product saturated at 2^64-1, page size unknown, or the shm table unknown.
+  A saturated `shmall` cannot produce the room left, so it stays `unknown` —
+  never `fits`, never a wrapped small number.
+- **POSIX is decided by measured `avail` only.** `avail < N` blocks with the
+  exact shortfall. A saturated avail is a lower bound above every 64-bit
+  request, so the verdict is `fits` and says why.
+- **`size=` is a note, not a ceiling.** Even when the mount declares `size=`
+  below N, the measured avail decides: the declared value only produces the
+  `posix size= note:` line and never changes the verdict in either direction.
 
 Example (inside a container with one named and one removed segment):
 
@@ -108,6 +170,11 @@ maps
   were unlinked do not appear in the listing yet still hold tmpfs pages, so
   every listing prints the disclosure and never claims to be all of `/dev/shm`
   — accounting for them arrives with the file-level ledger.
+- **`-want` keeps the two ledgers apart.** A System V request is judged only
+  by the three SysV ceilings and table; a `/dev/shm` request only by its
+  statfs avail. No verdict adds the two ledgers together, and an unknown
+  input is reported as `unknown` (exit 3) rather than optimistically as
+  `fits`.
 
 ## Development
 
