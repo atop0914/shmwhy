@@ -310,12 +310,16 @@ func renderFiles(e *errWriter, r shmfiles.Report) {
 			e.str("  named: unknown\n")
 		}
 	} else {
-		renderFileTally(e, "named", r.Named, r.PagesKnown, 0)
+		renderFileTally(e, "named", r.Named, r.PagesKnown, 0, "")
 	}
 	if !r.EntriesKnown && r.Unlinked.Count == 0 {
 		e.str("  unlinked-but-open: none observed from the fd/maps scan\n")
 	} else {
-		renderFileTally(e, "unlinked-but-open", r.Unlinked, r.PagesKnown, r.UnknownSizeCount)
+		lower := ""
+		if r.ScanIncomplete {
+			lower = " (lower bound: the scan is incomplete, unreadable processes may hold more)"
+		}
+		renderFileTally(e, "unlinked-but-open", r.Unlinked, r.PagesKnown, r.UnknownSizeCount, lower)
 	}
 
 	switch {
@@ -358,7 +362,16 @@ func renderFiles(e *errWriter, r shmfiles.Report) {
 	}
 
 	if len(r.Files) == 0 {
-		e.str("  top files: none\n")
+		switch {
+		case r.ScanIncomplete && !r.EntriesKnown:
+			e.str("  top files: none observed (scan incomplete and directory listing unknown)\n")
+		case r.ScanIncomplete:
+			e.str("  top files: none observed (scan incomplete: files may be missing)\n")
+		case !r.EntriesKnown:
+			e.str("  top files: none observed (directory listing unknown)\n")
+		default:
+			e.str("  top files: none\n")
+		}
 		return
 	}
 	table, err := renderTopFiles(r)
@@ -372,9 +385,12 @@ func renderFiles(e *errWriter, r shmfiles.Report) {
 	if len(r.Files) > 10 {
 		e.printf("    showing top 10 of %d files\n", len(r.Files))
 	}
+	if r.ScanIncomplete || !r.EntriesKnown {
+		e.str("    (this file list is a lower bound: the listing or scan is incomplete)\n")
+	}
 }
 
-func renderFileTally(e *errWriter, label string, t shmfiles.Tally, pagesKnown bool, unknownSize int) {
+func renderFileTally(e *errWriter, label string, t shmfiles.Tally, pagesKnown bool, unknownSize int, suffix string) {
 	e.printf("  %s %d files, %d bytes%s", label, t.Count, t.Bytes, satNote(t.BytesSat))
 	if pagesKnown {
 		e.printf(", page upper bound %d bytes%s", t.Pages, satNote(t.PagesSat))
@@ -384,6 +400,7 @@ func renderFileTally(e *errWriter, label string, t shmfiles.Tally, pagesKnown bo
 	if unknownSize > 0 {
 		e.printf("; %d file(s) of unknown size counted in files but not in bytes or page upper bound", unknownSize)
 	}
+	e.str(suffix)
 	e.str("\n")
 }
 

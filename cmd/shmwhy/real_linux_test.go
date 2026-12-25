@@ -321,6 +321,117 @@ func TestRealWantDevShmBoundary(t *testing.T) {
 	}
 }
 
+type fileLedgerNumbers struct {
+	out           string
+	code          int
+	unlinkedFiles int
+	unlinkedBytes uint64
+	unlinkedPages uint64
+	dirFiles      int
+}
+
+var unlinkedLedgerRE = regexp.MustCompile(`(?m)^  unlinked-but-open (\d+) files, (\d+) bytes, page upper bound (\d+) bytes`)
+
+// realFileLedger runs the real code path against the live /proc and /dev/shm
+// and pulls the unlinked tally and the directory file count out of the output.
+func realFileLedger(t *testing.T, step string) fileLedgerNumbers {
+	t.Helper()
+	r := runRealReport(t, step)
+	m := unlinkedLedgerRE.FindStringSubmatch(r.out)
+	if m == nil {
+		t.Fatalf("%s: no unlinked-but-open line\n--- output ---\n%s", step, r.out)
+	}
+	uf, err := strconv.Atoi(m[1])
+	if err != nil {
+		t.Fatalf("%s: unlinked files %q: %v", step, m[1], err)
+	}
+	ub, err := strconv.ParseUint(m[2], 10, 64)
+	if err != nil {
+		t.Fatalf("%s: unlinked bytes %q: %v", step, m[2], err)
+	}
+	up, err := strconv.ParseUint(m[3], 10, 64)
+	if err != nil {
+		t.Fatalf("%s: unlinked page bound %q: %v", step, m[3], err)
+	}
+	return fileLedgerNumbers{out: r.out, code: r.code, unlinkedFiles: uf, unlinkedBytes: ub, unlinkedPages: up, dirFiles: r.files}
+}
+
+// TestRealDevShmUnlinkedOpenAppearsInFileLedger pins the Day 4 case on a real
+// tmpfs: open a file, write N bytes, unlink it while open. The directory
+// listing must not change, but the file ledger must show one unlinked file
+// with at least N bytes of page upper bound, held by this process. Closing
+// the descriptor must remove it from the ledger again.
+func TestRealDevShmUnlinkedOpenAppearsInFileLedger(t *testing.T) {
+	base := realFileLedger(t, "baseline")
+	const n = 8192
+	path := filepath.Join("/dev/shm", fmt.Sprintf("shmwhy-day4-unlinked-%d.bin", os.Getpid()))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_EXCL, 0o600)
+	if err != nil {
+		t.Fatalf("create %s: %v", path, err)
+	}
+	unlinked := false
+	closed := false
+	defer func() {
+		if !unlinked {
+			_ = os.Remove(path)
+		}
+		if !closed {
+			_ = f.Close()
+		}
+	}()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat %s: %v", path, err)
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatalf("lstat %s: no syscall.Stat_t", path)
+	}
+	ino := uint64(st.Ino)
+	if _, err := f.Write(make([]byte, n)); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("unlink %s while open: %v", path, err)
+	}
+	unlinked = true
+
+	during := realFileLedger(t, "unlinked-open")
+	if during.dirFiles != base.dirFiles {
+		t.Errorf("directory listing files = %d, want baseline %d: an unlinked-but-open file is not listed", during.dirFiles, base.dirFiles)
+	}
+	if during.unlinkedFiles != base.unlinkedFiles+1 {
+		t.Errorf("unlinked file count = %d, want baseline %d + 1\n--- output ---\n%s", during.unlinkedFiles, base.unlinkedFiles, during.out)
+	}
+	if during.unlinkedBytes < base.unlinkedBytes+n {
+		t.Errorf("unlinked bytes = %d, want at least baseline %d + %d\n--- output ---\n%s", during.unlinkedBytes, base.unlinkedBytes, n, during.out)
+	}
+	if during.unlinkedPages < base.unlinkedPages+n {
+		t.Errorf("unlinked page upper bound = %d, want at least baseline %d + %d (whole pages >= size)\n--- output ---\n%s", during.unlinkedPages, base.unlinkedPages, n, during.out)
+	}
+	rowRE := regexp.MustCompile(`(?m)^\s*` + strconv.FormatUint(ino, 10) + `\s+\d+\s+\d+\s+` + strconv.Itoa(n) + `\s+` + strconv.Itoa(n) + `\s+unlinked\s+[^\n]*pid ` + strconv.Itoa(os.Getpid()) + `[^\n]*$`)
+	if !rowRE.MatchString(during.out) {
+		t.Errorf("no unlinked top-files row for inode %d with size/page %d/%d held by pid %d\n--- output ---\n%s", ino, n, n, os.Getpid(), during.out)
+	}
+	if !strings.Contains(during.out, " (deleted)") {
+		t.Errorf("the unlinked row must show the (deleted) path\n--- output ---\n%s", during.out)
+	}
+
+	if err := f.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	closed = true
+	after := realFileLedger(t, "after-close")
+	if after.unlinkedFiles != base.unlinkedFiles || after.unlinkedBytes != base.unlinkedBytes || after.unlinkedPages != base.unlinkedPages {
+		t.Errorf("after close = %d files / %d bytes / %d pages, want baseline %d / %d / %d\n--- output ---\n%s",
+			after.unlinkedFiles, after.unlinkedBytes, after.unlinkedPages, base.unlinkedFiles, base.unlinkedBytes, base.unlinkedPages, after.out)
+	}
+	// Reverse: the closed inode must disappear from the ledger entirely.
+	if regexp.MustCompile(`(?m)^\s*` + strconv.FormatUint(ino, 10) + `\s+\d+\s+\d+\s+`).MatchString(after.out) {
+		t.Errorf("closed unlinked inode %d is still listed\n--- output ---\n%s", ino, after.out)
+	}
+}
+
 // TestRealWantSysVAggreesWithLiveSysctls reads the three live sysctl files
 // and the live shm table itself, derives the expected System V verdict for a
 // 1-byte request, and demands the printed verdict match it. On this
