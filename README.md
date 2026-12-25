@@ -8,11 +8,11 @@ and what leaked.
 `/proc/self/mountinfo`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 3 of 12**. Today adds `-want N`: whether a new N-byte System V
-segment and a new N-byte `/dev/shm` file would fit, judged separately with a
-three-state verdict (fits / blocked / unknown). `-probe`, the file-level
-ledger and JSON arrive in the next days. What is printed below is what the
-binary does today.
+Status: **Day 4 of 12**. Day 3 added `-want N`; Day 4 adds the file-level inode
+ledger of `/dev/shm` printed after the directory listing: which files hold
+pages, by UID and by size, including unlinked-but-open files, deduplicated by
+`(device, inode)`. `-probe` and JSON arrive in the next days. What is printed
+below is what the binary does today.
 
 ## Usage
 
@@ -51,7 +51,72 @@ capacity (statfs)
 directory (/dev/shm)
   0 files, 0 symlinks (not followed; lstat size counted), 0 directories, 0 other; apparent bytes 0 (regular files and symlink lstat sizes; other entries are not counted)
   note: unlinked-but-open files are not in this directory listing and are not counted here
+files (inode ledger, /dev/shm; symlinks are excluded here and stay in the directory listing; identity is (device, inode) so a file opened or mapped by many processes is counted once; page upper bound = ceil(size/pageSize)*pageSize, tmpfs allocates whole pages so it is a lower bound on tmpfs pages for a non-sparse file and is not a claim that files add up to statfs used; SysV bytes are not counted here)
+  scan: 3 of 3 processes scanned, 18 fds examined, 0 devshm fd links, 0 devshm mappings, 0 gaps, vanished churn 1 (not gaps), no budget hit
+  named 0 files, 0 bytes, page upper bound 0 bytes
+  unlinked-but-open 0 files, 0 bytes, page upper bound 0 bytes
+  unaccounted: statfs used 0 bytes - page upper bound 0 bytes = 0 bytes (directory entries, inode metadata and kernel overhead are not in the file ledger)
+  by uid: no files with a known owner
+  top files: none
 ```
+
+With one 5000-byte file created in an otherwise empty `/dev/shm`, the file
+ledger becomes:
+
+```
+  named 1 files, 5000 bytes, page upper bound 8192 bytes
+  unlinked-but-open 0 files, 0 bytes, page upper bound 0 bytes
+  unaccounted: statfs used 8192 bytes - page upper bound 8192 bytes = 0 bytes (directory entries, inode metadata and kernel overhead are not in the file ledger)
+  by uid
+    uid  files  named  unlinked  bytes  page upper bound
+    0    1      1      0         5000   8192
+  top files (largest first; ties by inode ascending)
+    inode  dev  uid  size  page upper bound  source  holders    path
+    2      172  0    5000  8192              named   none seen  /dev/shm/probe.bin
+```
+
+## The file-level ledger (`files (inode ledger)`)
+
+- **Identity is `(device, inode)`, not a path.** A file opened or mapped by
+  several processes, or opened twice in one process, is one file with several
+  instances and holders; its bytes and page bound are counted once. Two files
+  that happen to share a name but have different inodes are never merged. A
+  hard link (`nlink > 1`, or two listed names sharing an inode) is one file
+  and is marked `hardlink, nlink N`.
+- **Two kinds, kept apart.** `named` files come from the directory listing;
+  `unlinked-but-open` files are absent from the listing and visible only
+  through an open descriptor (`/proc/<pid>/fd`) or a mapping line in
+  `/proc/<pid>/maps`. Their printed path carries the kernel's ` (deleted)`
+  suffix. Symlinks stay in the directory section (at their lstat size, never
+  followed) and are not file-ledger entries.
+- **Page upper bound = `ceil(size/pageSize)*pageSize`.** tmpfs allocates whole
+  pages, so this is a page-granular upper bound on what `st_size` implies; for
+  a non-sparse file it is a lower bound on the tmpfs pages it occupies, and
+  sparse files can allocate less. A zero-sized file counts 0. The ledger never
+  claims the sum of file bytes equals `statfs` `used`: directories, inode
+  metadata and kernel overhead are not files. The report prints the difference
+  as `unaccounted: statfs used - page upper bound`; if the page bound is
+  **larger** than `statfs` `used` it prints `INCONSISTENT: ... exceeds ...`
+  instead of hiding the contradiction.
+- **What can never be found.** A deleted file that has no directory entry and
+  no remaining open descriptor or mapping leaves no name or inode for this
+  scan to see; its pages are inside `unaccounted`, not in any row. Files that
+  are only mapped (never seen as an fd) have no size or owner in `maps`: they
+  are counted with unknown size/owner, listed under `incomplete`, and make the
+  exit status 3.
+- **Churn is not a gap; read failures are.** A process, fd link or fd stat
+  that disappears (`ENOENT`) is normal churn, counted as `vanished churn` and
+  not treated as a gap. Any other read failure (`EACCES`, `EISDIR`, ...) or a
+  scan budget hit becomes a gap, marks the ledger incomplete and makes the
+  exit status 3; incomplete tallies are labelled as lower bounds rather than
+  printed as clean zeroes.
+- **Ordering is fixed.** UID rows sort by bytes descending, then file count
+  descending, then UID ascending; top files sort by size descending (unknown
+  size last), then inode, device and path ascending, and only the first 10
+  rows are printed with `showing top 10 of N files` when there are more.
+- **The System V ledger is untouched.** `/dev/shm` file bytes are never added
+  to the System V totals, and System V bytes are never added to the POSIX file
+  ledger.
 
 ## `-want N`: would another N bytes fit?
 
@@ -169,7 +234,8 @@ maps
   and symlinks (a symlink at its lstat size, never followed). Open files that
   were unlinked do not appear in the listing yet still hold tmpfs pages, so
   every listing prints the disclosure and never claims to be all of `/dev/shm`
-  — accounting for them arrives with the file-level ledger.
+  — the `files (inode ledger)` section that follows accounts for them by
+  inode, separately from the listing counts.
 - **`-want` keeps the two ledgers apart.** A System V request is judged only
   by the three SysV ceilings and table; a `/dev/shm` request only by its
   statfs avail. No verdict adds the two ledgers together, and an unknown
