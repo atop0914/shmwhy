@@ -5,12 +5,22 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/atop0914/shmwhy/internal/procfs"
 )
+
+// posixAvailRE matches the live statfs avail number on the POSIX verdict line.
+// Two runs can see a slightly different avail when other test binaries write
+// to the shared fixture filesystem; only that number is normalized away.
+var posixAvailRE = regexp.MustCompile(`statfs avail \d+ bytes`)
+
+func normalizePosixAvail(s string) string {
+	return posixAvailRE.ReplaceAllString(s, "statfs avail N bytes")
+}
 
 // writeSysctl sets one of the three kernel.shm* fixtures.
 func writeSysctl(t *testing.T, f fixture, name, value string) {
@@ -114,28 +124,53 @@ func TestRunWantBlockedByShmmax(t *testing.T) {
 
 func TestRunWantBlockedByPosixAvail(t *testing.T) {
 	f := newFixture(t)
-	raw, err := procfs.StatFS(f.devshm)
-	if err != nil {
-		t.Fatalf("StatFS(%s): %v", f.devshm, err)
-	}
-	avail, sat := testMulSat(raw.Bavail, raw.Bsize)
-	if sat || avail == math.MaxUint64 {
-		t.Fatalf("fixture filesystem avail saturates (%d, sat=%v); blocked-by-avail cannot be exercised", avail, sat)
-	}
-	n := avail + 1
-	// Size the SysV ceilings just above this request so the result isolates
-	// the POSIX verdict: 8 extra pages minus the 24576 table bytes leaves
-	// room well above n without saturating.
-	pages := avail/4096 + 8
-	room := pages*4096 - 24576
-	writeSysctl(t, f, "shmmax", strconv.FormatUint(n, 10))
-	writeSysctl(t, f, "shmall", strconv.FormatUint(pages, 10))
-	writeSysctl(t, f, "shmmni", "1000000")
+	// The fixture filesystem is shared with other test binaries, so a statfs
+	// snapshot taken outside the run can drift before the run reads it. Retry
+	// until the report's own capacity line names the snapshot the request was
+	// sized against, then assert the one-byte boundary.
+	var (
+		o        string
+		code     int
+		avail, n uint64
+		pages    uint64
+	)
+	stable := false
+	for attempt := 0; attempt < 8; attempt++ {
+		raw, err := procfs.StatFS(f.devshm)
+		if err != nil {
+			t.Fatalf("StatFS(%s): %v", f.devshm, err)
+		}
+		var sat bool
+		avail, sat = testMulSat(raw.Bavail, raw.Bsize)
+		if sat || avail == math.MaxUint64 {
+			t.Fatalf("fixture filesystem avail saturates (%d, sat=%v); blocked-by-avail cannot be exercised", avail, sat)
+		}
+		n = avail + 1
+		// Size the SysV ceilings just above this request so the result isolates
+		// the POSIX verdict: 8 extra pages minus the 24576 table bytes leaves
+		// room well above n without saturating.
+		pages = avail/4096 + 8
+		writeSysctl(t, f, "shmmax", strconv.FormatUint(n, 10))
+		writeSysctl(t, f, "shmall", strconv.FormatUint(pages, 10))
+		writeSysctl(t, f, "shmmni", "1000000")
 
-	o, code := runWant(t, f, n)
+		o, code = runWant(t, f, n)
+		cm := capacityRE.FindStringSubmatch(o)
+		if cm == nil {
+			t.Fatalf("capacity line not found\n--- output ---\n%s", o)
+		}
+		if cm[5] == strconv.FormatUint(avail, 10) {
+			stable = true
+			break
+		}
+	}
+	if !stable {
+		t.Fatalf("statfs avail kept moving between snapshots; could not pin the one-byte POSIX boundary\n--- output ---\n%s", o)
+	}
 	if code != 1 {
 		t.Fatalf("exit = %d, want 1\n--- output ---\n%s", code, o)
 	}
+	room := pages*4096 - 24576
 	wantSysV := fmt.Sprintf("  sysv: fits: shmmax %d bytes, shmall room %d bytes, segments 3 of 1000000 used\n", n, room)
 	if !strings.Contains(o, wantSysV) {
 		t.Errorf("output missing %q\n--- output ---\n%s", wantSysV, o)
@@ -250,7 +285,7 @@ func TestRunWantLedgersAreIndependent(t *testing.T) {
 		t.Fatalf("base exit = %d, want 0\n%s", baseCode, baseOut)
 	}
 	baseSysV := lineByPrefix(t, baseOut, "  sysv: ")
-	basePosix := lineByPrefix(t, baseOut, "  posix: ")
+	basePosix := normalizePosixAvail(lineByPrefix(t, baseOut, "  posix: "))
 
 	// Change only the SysV fixtures: the POSIX verdict line must not move.
 	writeSysctl(t, f, "shmmax", "100")
@@ -258,7 +293,7 @@ func TestRunWantLedgersAreIndependent(t *testing.T) {
 	if code != 1 {
 		t.Fatalf("sysv-blocked exit = %d, want 1\n%s", code, sysvOut)
 	}
-	if got := lineByPrefix(t, sysvOut, "  posix: "); got != basePosix {
+	if got := normalizePosixAvail(lineByPrefix(t, sysvOut, "  posix: ")); got != basePosix {
 		t.Errorf("POSIX verdict moved when only SysV limits changed:\n got %q\nwant %q", got, basePosix)
 	}
 

@@ -285,40 +285,59 @@ func wantLine(t *testing.T, out, prefix string) string {
 // statfs answer: a request exactly equal to avail must not be blocked, and
 // one byte more must be blocked by exactly one byte.
 func TestRealWantDevShmBoundary(t *testing.T) {
-	raw, err := procfs.StatFS("/dev/shm")
-	if err != nil {
-		t.Fatalf("StatFS(/dev/shm): %v", err)
-	}
-	avail, sat := testMulSat(raw.Bavail, raw.Bsize)
-	if sat {
-		// A saturated avail is a lower bound above every 64-bit request.
-		out, _ := wantReport(t, math.MaxUint64)
-		posix := wantLine(t, out, "  posix: ")
-		if !strings.HasPrefix(posix, "  posix: fits: statfs avail is saturated at 2^64-1 bytes") {
-			t.Fatalf("saturated avail must fit every request: %q", posix)
+	for attempt := 0; attempt < 8; attempt++ {
+		raw, err := procfs.StatFS("/dev/shm")
+		if err != nil {
+			t.Fatalf("StatFS(/dev/shm): %v", err)
+		}
+		avail, sat := testMulSat(raw.Bavail, raw.Bsize)
+		if sat {
+			// A saturated avail is a lower bound above every 64-bit request.
+			out, _ := wantReport(t, math.MaxUint64)
+			posix := wantLine(t, out, "  posix: ")
+			if !strings.HasPrefix(posix, "  posix: fits: statfs avail is saturated at 2^64-1 bytes") {
+				t.Fatalf("saturated avail must fit every request: %q", posix)
+			}
+			return
+		}
+		if avail == math.MaxUint64 {
+			t.Fatalf("live /dev/shm avail equals 2^64-1 without saturating; cannot ask for avail+1")
+		}
+
+		outFits, _ := wantReport(t, avail)
+		cf := capacityRE.FindStringSubmatch(outFits)
+		if cf == nil {
+			t.Fatalf("capacity line not found\n--- output ---\n%s", outFits)
+		}
+		if cf[5] != strconv.FormatUint(avail, 10) {
+			continue // avail moved before the run read it; retry with a fresh snapshot
+		}
+		outBlocked, _ := wantReport(t, avail+1)
+		cb := capacityRE.FindStringSubmatch(outBlocked)
+		if cb == nil {
+			t.Fatalf("capacity line not found\n--- output ---\n%s", outBlocked)
+		}
+		if cb[5] != strconv.FormatUint(avail, 10) {
+			continue // avail moved between the two requests; retry
+		}
+
+		posix := wantLine(t, outFits, "  posix: ")
+		wantFits := fmt.Sprintf("  posix: fits: statfs avail %d bytes >= the requested %d bytes", avail, avail)
+		if posix != wantFits {
+			t.Errorf("request equal to avail = %q, want %q", posix, wantFits)
+		}
+		if strings.Contains(posix, "blocked") {
+			t.Errorf("request equal to avail must not be blocked: %q", posix)
+		}
+
+		posix = wantLine(t, outBlocked, "  posix: ")
+		wantBlocked := fmt.Sprintf("  posix: blocked: statfs avail is %d bytes, less than the requested %d bytes (short by 1 byte)", avail, avail+1)
+		if posix != wantBlocked {
+			t.Errorf("request one byte over avail = %q, want %q", posix, wantBlocked)
 		}
 		return
 	}
-	if avail == math.MaxUint64 {
-		t.Fatalf("live /dev/shm avail equals 2^64-1 without saturating; cannot ask for avail+1")
-	}
-
-	out, _ := wantReport(t, avail)
-	posix := wantLine(t, out, "  posix: ")
-	wantFits := fmt.Sprintf("  posix: fits: statfs avail %d bytes >= the requested %d bytes", avail, avail)
-	if posix != wantFits {
-		t.Errorf("request equal to avail = %q, want %q", posix, wantFits)
-	}
-	if strings.Contains(posix, "blocked") {
-		t.Errorf("request equal to avail must not be blocked: %q", posix)
-	}
-
-	out, _ = wantReport(t, avail+1)
-	posix = wantLine(t, out, "  posix: ")
-	wantBlocked := fmt.Sprintf("  posix: blocked: statfs avail is %d bytes, less than the requested %d bytes (short by 1 byte)", avail, avail+1)
-	if posix != wantBlocked {
-		t.Errorf("request one byte over avail = %q, want %q", posix, wantBlocked)
-	}
+	t.Fatalf("statfs avail kept moving between snapshots; could not pin the one-byte /dev/shm boundary")
 }
 
 type fileLedgerNumbers struct {
