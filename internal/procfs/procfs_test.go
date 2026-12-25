@@ -101,6 +101,23 @@ func TestMountInfoReadsSelfMountinfo(t *testing.T) {
 	}
 }
 
+func lstatEntry(t *testing.T, path, name string, kind EntryKind) DirEntry {
+	t.Helper()
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatalf("lstat %s: %v", path, err)
+	}
+	ino, dev, uid, nlink, err := entryMeta(info)
+	if err != nil {
+		t.Fatalf("entryMeta %s: %v", path, err)
+	}
+	var size uint64
+	if info.Size() > 0 {
+		size = uint64(info.Size())
+	}
+	return DirEntry{Name: name, Size: size, Kind: kind, Dev: dev, Ino: ino, UID: uid, Nlink: nlink}
+}
+
 func TestReadDirClassifiesWithoutFollowingSymlinks(t *testing.T) {
 	dir := t.TempDir()
 	// A target whose content is much larger than its name: if the symlink
@@ -121,14 +138,25 @@ func TestReadDirClassifiesWithoutFollowingSymlinks(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
 	}
+	// One link name per inode: the symlink carries its own inode, not the
+	// target's, and reports the link text length as its size.
 	want := []DirEntry{
-		{Name: "link", Size: uint64(len("target")), Kind: KindSymlink},
-		{Name: "plain", Size: 10, Kind: KindRegular},
-		{Name: "sub", Size: ents[2].Size, Kind: KindDir},
-		{Name: "target", Size: 500, Kind: KindRegular},
+		lstatEntry(t, filepath.Join(dir, "link"), "link", KindSymlink),
+		lstatEntry(t, filepath.Join(dir, "plain"), "plain", KindRegular),
+		lstatEntry(t, filepath.Join(dir, "sub"), "sub", KindDir),
+		lstatEntry(t, filepath.Join(dir, "target"), "target", KindRegular),
 	}
 	if !reflect.DeepEqual(ents, want) {
 		t.Fatalf("ReadDir = %+v, want %+v", ents, want)
+	}
+	if ents[0].Size != uint64(len("target")) {
+		t.Errorf("symlink size = %d, want %d (link text, not target content)", ents[0].Size, len("target"))
+	}
+	if ents[0].Ino == ents[3].Ino {
+		t.Errorf("symlink inode = target inode = %d: ReadDir must not follow symlinks", ents[0].Ino)
+	}
+	if ents[1].Nlink != 1 || ents[1].UID == ^uint32(0) {
+		t.Errorf("plain metadata = %+v, want real nlink/uid", ents[1])
 	}
 }
 

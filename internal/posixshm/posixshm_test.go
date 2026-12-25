@@ -107,11 +107,11 @@ func TestCapacitySaturates(t *testing.T) {
 func TestEntriesCountsFilesAndSymlinksButNotDirs(t *testing.T) {
 	in := baseInput()
 	in.Entries = []procfs.DirEntry{
-		{Name: "a", Size: 100, Kind: procfs.KindRegular},
-		{Name: "b", Size: 50, Kind: procfs.KindRegular},
-		{Name: "link", Size: 6, Kind: procfs.KindSymlink},
-		{Name: "sub", Size: 4096, Kind: procfs.KindDir},
-		{Name: "sock", Size: 0, Kind: procfs.KindOther},
+		{Name: "a", Size: 100, Kind: procfs.KindRegular, Dev: 172, Ino: 11, UID: 0, Nlink: 1},
+		{Name: "b", Size: 50, Kind: procfs.KindRegular, Dev: 172, Ino: 12, UID: 0, Nlink: 1},
+		{Name: "link", Size: 6, Kind: procfs.KindSymlink, Dev: 172, Ino: 13, UID: 0, Nlink: 1},
+		{Name: "sub", Size: 4096, Kind: procfs.KindDir, Dev: 172, Ino: 14, UID: 0, Nlink: 2},
+		{Name: "sock", Size: 0, Kind: procfs.KindOther, Dev: 172, Ino: 15, UID: 0, Nlink: 1},
 	}
 	rep := Build(in)
 	e := rep.Entries
@@ -129,8 +129,8 @@ func TestEntriesCountsFilesAndSymlinksButNotDirs(t *testing.T) {
 func TestEntriesSaturateBytes(t *testing.T) {
 	in := baseInput()
 	in.Entries = []procfs.DirEntry{
-		{Name: "a", Size: math.MaxUint64, Kind: procfs.KindRegular},
-		{Name: "b", Size: 1, Kind: procfs.KindRegular},
+		{Name: "a", Size: math.MaxUint64, Kind: procfs.KindRegular, Dev: 172, Ino: 21, UID: 0, Nlink: 1},
+		{Name: "b", Size: 1, Kind: procfs.KindRegular, Dev: 172, Ino: 22, UID: 0, Nlink: 1},
 	}
 	rep := Build(in)
 	if !rep.Entries.Known {

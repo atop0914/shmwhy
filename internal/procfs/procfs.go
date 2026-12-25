@@ -84,15 +84,35 @@ const (
 
 // DirEntry is one entry of a directory, measured on the entry itself: a
 // symlink is not followed, so its Size is the length of the link text.
+// Dev/Ino/UID/Nlink are the lstat identity fields; Dev and Ino together are
+// the file identity used by the file-level ledger.
 type DirEntry struct {
-	Name string
-	Size uint64
-	Kind EntryKind
+	Name  string
+	Size  uint64
+	Kind  EntryKind
+	Dev   uint64
+	Ino   uint64
+	UID   uint32
+	Nlink uint64
+}
+
+// kindOf maps a file mode to its entry kind.
+func kindOf(mode os.FileMode) EntryKind {
+	switch {
+	case mode.IsRegular():
+		return KindRegular
+	case mode&os.ModeSymlink != 0:
+		return KindSymlink
+	case mode.IsDir():
+		return KindDir
+	default:
+		return KindOther
+	}
 }
 
 // ReadDir lists path in name order. A symlink is reported with its own lstat
-// metadata, never its target's. Any failure to read the directory or one of
-// its entries is an error, not an empty list.
+// metadata, never its target's. Any failure to read the directory, one of
+// its entries or its stat metadata is an error, not an empty list.
 func ReadDir(path string) ([]DirEntry, error) {
 	ents, err := os.ReadDir(path)
 	if err != nil {
@@ -104,21 +124,23 @@ func ReadDir(path string) ([]DirEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", e.Name(), err)
 		}
-		mode := info.Mode()
-		kind := KindOther
-		switch {
-		case mode.IsRegular():
-			kind = KindRegular
-		case mode&os.ModeSymlink != 0:
-			kind = KindSymlink
-		case mode.IsDir():
-			kind = KindDir
-		}
 		var size uint64
 		if info.Size() > 0 {
 			size = uint64(info.Size())
 		}
-		out = append(out, DirEntry{Name: e.Name(), Size: size, Kind: kind})
+		ino, dev, uid, nlink, err := entryMeta(info)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", e.Name(), err)
+		}
+		out = append(out, DirEntry{
+			Name:  e.Name(),
+			Size:  size,
+			Kind:  kindOf(info.Mode()),
+			Dev:   dev,
+			Ino:   ino,
+			UID:   uid,
+			Nlink: nlink,
+		})
 	}
 	return out, nil
 }
