@@ -70,6 +70,12 @@ func newFixture(t *testing.T) fixture {
 	}, "\n") + "\n"
 	writeFile(t, filepath.Join(proc, "100", "maps"), maps100)
 	writeFile(t, filepath.Join(proc, "200", "maps"), maps200)
+	if err := os.MkdirAll(filepath.Join(proc, "100", "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(proc, "200", "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 
 	writeFile(t, filepath.Join(sys, "kernel", "shmmax"), "68719476736\n")
 	writeFile(t, filepath.Join(sys, "kernel", "shmall"), "268435456\n")
@@ -137,9 +143,21 @@ func TestRunFlagOrderDoesNotMatter(t *testing.T) {
 	if a.String() != b.String() {
 		// statfs is a live measurement: the host filesystem can change a few
 		// blocks between the two runs, so compare everything but the two
-		// dynamic capacity lines.
+		// dynamic capacity lines and the statfs used input repeated in the
+		// unaccounted line (the page upper bound in that line stays exact).
 		dyn := regexp.MustCompile(`(?m)^  (total \d+ bytes.*|inodes: .*)$`)
-		if dyn.ReplaceAllString(a.String(), "") != dyn.ReplaceAllString(b.String(), "") {
+		statfsUsed := regexp.MustCompile(`^(  unaccounted: statfs used )\d+( bytes - page upper bound \d+ bytes = )\d+( bytes.*)$`)
+		normalize := func(s string) string {
+			s = dyn.ReplaceAllString(s, "")
+			lines := strings.Split(s, "\n")
+			for i, line := range lines {
+				if m := statfsUsed.FindStringSubmatch(line); m != nil {
+					lines[i] = m[1] + "N" + m[2] + "N" + m[3]
+				}
+			}
+			return strings.Join(lines, "\n")
+		}
+		if normalize(a.String()) != normalize(b.String()) {
 			t.Errorf("flag order changed the report:\n--- proc-first ---\n%s\n--- sys-first ---\n%s", a.String(), b.String())
 		}
 	}

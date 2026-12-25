@@ -21,6 +21,7 @@ import (
 	"github.com/atop0914/shmwhy/internal/limits"
 	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/procfs"
+	"github.com/atop0914/shmwhy/internal/shmfiles"
 	"github.com/atop0914/shmwhy/internal/sysvipc"
 	"github.com/atop0914/shmwhy/internal/want"
 )
@@ -30,7 +31,8 @@ const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N]
 Reports the System V shared-memory ledger of this IPC namespace (the three
 limits, every segment in <proc>/sysvipc/shm, and which processes
 <proc>/<pid>/maps can tie to a segment) and, separately, the POSIX /dev/shm
-ledger (statfs capacity, the declared size= option, the directory listing).
+ledger (statfs capacity, the declared size= option, the directory listing and
+the file-level inode ledger of named and unlinked-but-open files).
 
   -proc DIR    procfs root to read (default /proc)
   -sys DIR     sysctl root to read (default /proc/sys)
@@ -81,7 +83,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	table, tableErr := reader.ShmTable()
 	rep := ledger.Build(lim, table, tableErr, scanMaps(reader))
-	pos := measurePosix(reader, filepath.Clean(*devshm))
+	devshmDir := filepath.Clean(*devshm)
+	pos, files := measureLedgers(reader, devshmDir)
 
 	var wres *want.Result
 	if wantOpt.set {
@@ -89,12 +92,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		wres = &r
 	}
 
-	if err := render(stdout, rep, pos, wres); err != nil {
+	if err := render(stdout, rep, pos, files, wres); err != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
 		return 3
 	}
 	code := 0
-	if !rep.Complete() || !pos.Complete() {
+	if !rep.Complete() || !pos.Complete() || !files.Complete() {
 		code = 3
 	}
 	if wres != nil {
@@ -147,14 +150,28 @@ func parseWantBytes(s string) (uint64, error) {
 	return n, nil
 }
 
-// measurePosix collects the POSIX /dev/shm inputs. Each read keeps its own
-// error so one unreadable piece never turns another into a zero claim.
-func measurePosix(r procfs.Reader, devshm string) posixshm.Report {
+// measureLedgers collects both POSIX-side ledgers from one set of reads:
+// the capacity/mount/directory report and the file-level inode ledger. Each
+// read keeps its own error so one unreadable piece never turns another into
+// a zero claim.
+func measureLedgers(r procfs.Reader, devshm string) (posixshm.Report, shmfiles.Report) {
 	in := posixshm.Input{DevShm: devshm}
 	in.FS, in.StatErr = procfs.StatFS(devshm)
 	in.MountInfo, in.MountInfoErr = r.MountInfo()
 	in.Entries, in.EntriesErr = procfs.ReadDir(devshm)
-	return posixshm.Build(in)
+	pos := posixshm.Build(in)
+	scan := procfs.ScanFiles(r, devshm, procfs.FileScanBudget{})
+	files := shmfiles.Build(shmfiles.Input{
+		DevShm:        devshm,
+		Entries:       in.Entries,
+		EntriesErr:    in.EntriesErr,
+		Scan:          scan,
+		StatUsed:      pos.Stat.Used,
+		StatUsedSat:   pos.Stat.UsedSat,
+		StatUsedKnown: pos.Stat.Known,
+		PageSize:      uint64(os.Getpagesize()),
+	})
+	return pos, files
 }
 
 // scanMaps reads every process's maps body it is allowed to read. A process
@@ -204,17 +221,18 @@ func (e *errWriter) str(s string) {
 	_, e.err = io.WriteString(e.w, s)
 }
 
-func render(w io.Writer, rep ledger.Report, pos posixshm.Report, wres *want.Result) error {
+func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, wres *want.Result) error {
 	e := &errWriter{w: w}
 	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
 	renderLimits(e, rep.Limits)
 	renderLedger(e, rep)
 	renderMaps(e, rep.Maps)
 	renderPosix(e, pos)
+	renderFiles(e, files)
 	if wres != nil {
 		renderWant(e, wres)
 	}
-	problems := append(append([]string{}, rep.Problems...), pos.Problems...)
+	problems := append(append(append([]string{}, rep.Problems...), pos.Problems...), files.Problems...)
 	renderProblems(e, problems)
 	return e.err
 }
@@ -269,6 +287,197 @@ func renderPosix(e *errWriter, pos posixshm.Report) {
 			en.Files, en.Symlinks, en.Dirs, en.Other, en.Bytes, satNote(en.BytesSat))
 	}
 	e.printf("  note: %s\n", posixshm.EntriesDisclosure)
+}
+
+// renderFiles prints the file-level inode ledger that follows the directory
+// listing. It is additive: capacity, directory and -want lines are unchanged.
+func renderFiles(e *errWriter, r shmfiles.Report) {
+	e.printf("files (inode ledger, %s; symlinks are excluded here and stay in the directory listing; identity is (device, inode) so a file opened or mapped by many processes is counted once; page upper bound = ceil(size/pageSize)*pageSize, tmpfs allocates whole pages so it is a lower bound on tmpfs pages for a non-sparse file and is not a claim that files add up to statfs used; SysV bytes are not counted here)\n", r.DevShm)
+
+	scan := r.Scan
+	budget := "no budget hit"
+	if scan.BudgetHit != "" {
+		budget = scan.BudgetHit
+	}
+	e.printf("  scan: %d of %d processes scanned, %d fds examined, %d devshm fd links, %d devshm mappings, %d gaps, vanished churn %d (not gaps), %s\n",
+		scan.ProcsScanned, scan.ProcsSeen, scan.FDsSeen, len(scan.FDs), len(scan.Maps), len(scan.Gaps),
+		scan.ProcsVanished+scan.FDDirsGone+scan.FDsVanished, budget)
+
+	if !r.EntriesKnown {
+		if r.EntriesReason != "" {
+			e.printf("  named: unknown: %s\n", r.EntriesReason)
+		} else {
+			e.str("  named: unknown\n")
+		}
+	} else {
+		renderFileTally(e, "named", r.Named, r.PagesKnown, 0)
+	}
+	if !r.EntriesKnown && r.Unlinked.Count == 0 {
+		e.str("  unlinked-but-open: none observed from the fd/maps scan\n")
+	} else {
+		renderFileTally(e, "unlinked-but-open", r.Unlinked, r.PagesKnown, r.UnknownSizeCount)
+	}
+
+	switch {
+	case r.UnaccountedKnown && !r.Exceeds:
+		extra := ""
+		if r.UnknownSizeCount > 0 {
+			extra += fmt.Sprintf("; includes any pages held by %d file(s) of unknown size", r.UnknownSizeCount)
+		}
+		if r.ScanIncomplete {
+			extra += "; the scan is incomplete so unscanned files are also inside this difference"
+		}
+		e.printf("  unaccounted: statfs used %d bytes - page upper bound %d bytes = %d bytes (directory entries, inode metadata and kernel overhead are not in the file ledger%s)\n",
+			r.StatUsed, r.Accounted, r.Unaccounted, extra)
+	case r.UnaccountedKnown && r.Exceeds:
+		e.printf("  INCONSISTENT: page upper bound %d bytes exceeds statfs used %d bytes by %d bytes (the file ledger and statfs disagree; sparse files can make a size-based page bound overestimate, but the difference is not hidden)\n",
+			r.Accounted, r.StatUsed, r.ExceedsBy)
+	default:
+		if r.UnaccountedNote != "" {
+			e.printf("  unaccounted: unknown: %s\n", r.UnaccountedNote)
+		} else {
+			e.str("  unaccounted: unknown\n")
+		}
+	}
+
+	if r.UnknownUIDCount > 0 {
+		e.printf("  files of unknown owner: %d (mapped but never seen as an open fd: /proc/<pid>/maps records neither owner nor size; not in the uid table)\n", r.UnknownUIDCount)
+	}
+
+	if len(r.UIDRows) == 0 {
+		e.str("  by uid: no files with a known owner\n")
+	} else {
+		table, err := renderFileUIDTable(r.UIDRows)
+		if err != nil {
+			if e.err == nil {
+				e.err = err
+			}
+			return
+		}
+		e.str(table)
+	}
+
+	if len(r.Files) == 0 {
+		e.str("  top files: none\n")
+		return
+	}
+	table, err := renderTopFiles(r)
+	if err != nil {
+		if e.err == nil {
+			e.err = err
+		}
+		return
+	}
+	e.str(table)
+	if len(r.Files) > 10 {
+		e.printf("    showing top 10 of %d files\n", len(r.Files))
+	}
+}
+
+func renderFileTally(e *errWriter, label string, t shmfiles.Tally, pagesKnown bool, unknownSize int) {
+	e.printf("  %s %d files, %d bytes%s", label, t.Count, t.Bytes, satNote(t.BytesSat))
+	if pagesKnown {
+		e.printf(", page upper bound %d bytes%s", t.Pages, satNote(t.PagesSat))
+	} else {
+		e.str(", page upper bound unknown")
+	}
+	if unknownSize > 0 {
+		e.printf("; %d file(s) of unknown size counted in files but not in bytes or page upper bound", unknownSize)
+	}
+	e.str("\n")
+}
+
+func fileNumCell(v uint64, sat bool) string {
+	if sat {
+		return strconv.FormatUint(v, 10) + " (saturated at 2^64-1)"
+	}
+	return strconv.FormatUint(v, 10)
+}
+
+func renderFileUIDTable(rows []shmfiles.UIDRow) (string, error) {
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, "  by uid"); err != nil {
+		return "", err
+	}
+	if _, err := fmt.Fprintln(tw, "    uid\tfiles\tnamed\tunlinked\tbytes\tpage upper bound"); err != nil {
+		return "", err
+	}
+	for _, r := range rows {
+		if _, err := fmt.Fprintf(tw, "    %d\t%d\t%d\t%d\t%s\t%s\n",
+			r.UID, r.Files, r.Named, r.Unlinked,
+			fileNumCell(r.Bytes, r.BytesSat), fileNumCell(r.Pages, r.PagesSat)); err != nil {
+			return "", err
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func renderTopFiles(r shmfiles.Report) (string, error) {
+	var b strings.Builder
+	tw := tabwriter.NewWriter(&b, 0, 2, 2, ' ', 0)
+	if _, err := fmt.Fprintln(tw, "  top files (largest first; ties by inode ascending)"); err != nil {
+		return "", err
+	}
+	if _, err := fmt.Fprintln(tw, "    inode\tdev\tuid\tsize\tpage upper bound\tsource\tholders\tpath"); err != nil {
+		return "", err
+	}
+	show := len(r.Files)
+	if show > 10 {
+		show = 10
+	}
+	for _, f := range r.Files[:show] {
+		uid := "unknown"
+		if f.UIDKnown {
+			uid = strconv.FormatUint(uint64(f.UID), 10)
+		}
+		size := "unknown"
+		if f.SizeKnown {
+			size = strconv.FormatUint(f.Size, 10)
+		}
+		page := "unknown"
+		if f.PageKnown {
+			page = fileNumCell(f.PageUpper, f.PageSat)
+		}
+		source := "unlinked"
+		if f.Named {
+			source = "named"
+		}
+		if f.Hardlink {
+			source += fmt.Sprintf(" (hardlink, nlink %s)", func() string {
+				if f.NlinkKnown {
+					return strconv.FormatUint(f.Nlink, 10)
+				}
+				return "unknown"
+			}())
+		}
+		holders := topHolders(r, f)
+		if _, err := fmt.Fprintf(tw, "    %d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			f.Ino, f.Dev, uid, size, page, source, holders, f.Path); err != nil {
+			return "", err
+		}
+	}
+	if err := tw.Flush(); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func topHolders(r shmfiles.Report, f shmfiles.File) string {
+	if len(f.Holders) == 0 {
+		if r.ScanIncomplete {
+			return "unknown (scan incomplete)"
+		}
+		return "none seen"
+	}
+	s := pidsText(f.Holders)
+	if r.ScanIncomplete {
+		s += " (scan incomplete: lower bound)"
+	}
+	return s
 }
 
 func renderDeclaredSize(e *errWriter, c posixshm.SizeCompare) {
