@@ -8,16 +8,16 @@ and what leaked.
 `/proc/self/mountinfo`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 4 of 12**. Day 3 added `-want N`; Day 4 adds the file-level inode
-ledger of `/dev/shm` printed after the directory listing: which files hold
-pages, by UID and by size, including unlinked-but-open files, deduplicated by
-`(device, inode)`. `-probe` and JSON arrive in the next days. What is printed
-below is what the binary does today.
+Status: **Day 5 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+inode ledger of `/dev/shm`; Day 5 adds `-probe` (with `-want N`): one real
+allocation per ledger, removed at once, whose evidence is `granted`,
+`refused` or `no-evidence` and can only make a verdict more conservative.
+What is printed below is what the binary does today.
 
 ## Usage
 
 ```
-shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N]
+shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]]
 ```
 
 - `-proc DIR` — procfs root to read (default `/proc`)
@@ -26,6 +26,9 @@ shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N]
 - `-want N` — judge whether a new N-byte System V segment and a new N-byte
   `/dev/shm` file would fit, each ledger separately. N is a plain positive
   decimal byte count (anything else is a usage error).
+- `-probe` — with `-want N` only (`-probe` alone is a usage error, exit 2):
+  really attempt one allocation per ledger and report the evidence under each
+  verdict line.
 
 Exit status without `-want`: `0` complete, `2` usage error, `3` something
 could not be read.
@@ -190,6 +193,81 @@ maps
   processes: 2 seen, 2 readable, 0 vanished, 0 unreadable
   private-key mappings: none
 ```
+
+## `-probe`: really try one allocation
+
+A static verdict only reads kernel accounting; `-probe` asks the kernel
+itself. With `-want N -probe` the tool makes one real attempt per ledger,
+removes it immediately, and prints an evidence line after each verdict line.
+The evidence has exactly three values, never collapsed:
+
+- `granted` — the real allocation succeeded and its cleanup was verified;
+- `refused` — the attempt failed with a definite resource-refusal error;
+- `no-evidence` — anything else (another error, an unsupported platform, or a
+  failed cleanup): nothing can be concluded.
+
+The direction is absolute: **a probe may only make a verdict more
+conservative**. `granted` never changes a verdict (a one-shot grant is not a
+promise about a future allocation, and it cannot lift `unknown` or `blocked`
+to `fits`). `no-evidence` never changes a verdict. Only `refused` moves a
+verdict, and only towards `blocked`: `fits` becomes `blocked`, `unknown`
+becomes `blocked` (the original reason is kept after the refusal), and an
+already `blocked` verdict stays blocked. Each ledger's evidence updates only
+its own verdict; the two ledgers are never mixed.
+
+What counts as a refusal: a System V `shmget` answered `ENOSPC` (shmall or
+shmmni full) or `EINVAL` (request above shmmax or invalid size); a POSIX
+create or one-page write answered `ENOSPC`, `EDQUOT`, `EFBIG`, or a short
+write of less than one page. `EPERM`, `EACCES`, `ENOMEM`, `ENOSYS`, `EMFILE`
+and every other error are `no-evidence`.
+
+```text
+$ shmwhy -want 4096 -probe
+want 4096 bytes (a new System V segment and a new /dev/shm file, judged separately: the two ledgers are never added together)
+  sysv: unknown: shmall 18446744073692774399 pages of 4096 bytes saturate at 2^64-1 bytes, so the room left under it cannot be computed
+  sysv probe: granted: created and removed a System V segment of 4096 bytes (shmid 0); shmid 0 is not listed in /proc/sysvipc/shm after IPC_RMID; the verdict is unchanged (unknown); a granted probe never makes a verdict more optimistic
+  posix: fits: statfs avail 67108864 bytes >= the requested 4096 bytes
+  posix probe: granted: wrote one page (4096 bytes) to /dev/shm/.shmwhy-probe-76-1-1798288993740198811 and unlinked it; the probe path /dev/shm/.shmwhy-probe-76-1-1798288993740198811 does not exist afterwards; the verdict is unchanged (fits); a granted probe never makes a verdict more optimistic
+  posix size= note: the mount declares size=65536k = 67108864 bytes; size= is a declared value, not a hard ceiling, and does not change this verdict
+```
+
+Asking for more than `shmmax` gets a real `EINVAL` refusal; a one-page grant
+on `/dev/shm` cannot lift the blocked POSIX verdict:
+
+```text
+$ shmwhy -want 18446744073709551615 -probe
+  sysv: blocked: shmmax is 18446744073692774399 bytes, less than the requested 18446744073709551615 bytes (short by 16777216 bytes)
+  sysv probe: refused: shmget(IPC_PRIVATE, 18446744073709551615, IPC_CREAT|0600) failed: EINVAL (invalid argument); the verdict was already blocked and stays blocked
+  posix: blocked: statfs avail is 67108864 bytes, less than the requested 18446744073709551615 bytes (short by 18446744073642442751 bytes)
+  posix probe: granted: wrote one page (4096 bytes) to /dev/shm/.shmwhy-probe-82-1-1798288993742965608 and unlinked it; the probe path /dev/shm/.shmwhy-probe-82-1-1798288993742965608 does not exist afterwards; the verdict is unchanged (blocked); a granted probe never makes a verdict more optimistic
+```
+
+How each probe stays small and cleans up after itself:
+
+- **System V**: one `shmget(IPC_PRIVATE, N, IPC_CREAT|0600)` without ever
+  attaching (no page is faulted in), followed at once by
+  `shmctl(shmid, IPC_RMID)`. The configured `<proc>/sysvipc/shm` is then
+  re-read to verify the shmid is gone. `shmget` success with a failed
+  `IPC_RMID`, an unreadable/unparseable table, or a shmid still listed is a
+  cleanup failure.
+- **POSIX**: one file created with `O_CREAT|O_EXCL|O_WRONLY` under
+  `<devshm>` (name `.shmwhy-probe-<pid>-<seq>-<nanotime>`), **exactly one
+  page** (`os.Getpagesize()` bytes) written, then closed and unlinked on every
+  path; `lstat` on the probe path must then say `ENOENT`. It never writes the
+  requested N bytes: N may be huge and would really fill the shared tmpfs.
+  Writing one page only proves "one page fits right now", which is why a
+  grant changes no verdict.
+- **Cleanup failures are never silent**: they become `no-evidence` and a
+  problem in the `incomplete` section, and the exit status becomes 3. The
+  3 > 1 > 0 rule still holds.
+- **Without `-probe` nothing is attempted**: `-want N` alone produces the
+  same output as before and has no side effects. On non-Linux systems the
+  probe is `no-evidence` with an explicit reason (and the tool already
+  refuses to answer there with exit 3).
+- **A probe is an observation with a tiny transient side effect**, not a
+  reservation: another process can take the room right after the probe
+  cleans up, and `granted` says nothing about that. The next round adds JSON
+  and the docs gate.
 
 ## What it can and cannot say
 
