@@ -20,13 +20,14 @@ import (
 	"github.com/atop0914/shmwhy/internal/ledger"
 	"github.com/atop0914/shmwhy/internal/limits"
 	"github.com/atop0914/shmwhy/internal/posixshm"
+	"github.com/atop0914/shmwhy/internal/probe"
 	"github.com/atop0914/shmwhy/internal/procfs"
 	"github.com/atop0914/shmwhy/internal/shmfiles"
 	"github.com/atop0914/shmwhy/internal/sysvipc"
 	"github.com/atop0914/shmwhy/internal/want"
 )
 
-const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N]
+const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]]
 
 Reports the System V shared-memory ledger of this IPC namespace (the three
 limits, every segment in <proc>/sysvipc/shm, and which processes
@@ -40,10 +41,15 @@ the file-level inode ledger of named and unlinked-but-open files).
   -want N      judge whether a new N-byte System V segment and a new N-byte
                /dev/shm file would fit, each ledger separately (N is a
                positive decimal byte count)
+  -probe       with -want N only: really try one allocation per ledger (a
+               System V segment removed at once; one page written to <devshm>
+               and unlinked). granted / refused / no-evidence are kept apart
+               and a refusal can only make a verdict more conservative
 
 exit status: 0 complete (with -want: every ledger fits), 1 with -want: a
-ledger is certainly blocked, 2 usage error, 3 something could not be read or
-a ledger verdict is unknown.
+ledger is certainly blocked, 2 usage error (including -probe without -want),
+3 something could not be read, a probe could not be cleaned up, or a ledger
+verdict is unknown.
 `
 
 func main() {
@@ -58,6 +64,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	devshm := fsn.String("devshm", "/dev/shm", "POSIX shared-memory directory to measure")
 	var wantOpt wantFlag
 	fsn.Var(&wantOpt, "want", "bytes a new System V segment or a new /dev/shm file would need (positive decimal)")
+	probeOpt := fsn.Bool("probe", false, "with -want N: really try one allocation per ledger (a refusal can only make a verdict more conservative)")
 	fsn.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
 	if err := fsn.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -67,6 +74,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if fsn.NArg() != 0 {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: unexpected argument %q (shmwhy takes no positional arguments)\n", fsn.Arg(0))
+		return 2
+	}
+	if *probeOpt && !wantOpt.set {
+		_, _ = io.WriteString(stderr, "shmwhy: -probe requires -want N (it is evidence for a verdict, not a standalone mode)\n")
 		return 2
 	}
 	if runtime.GOOS != "linux" {
@@ -87,17 +98,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	pos, files := measureLedgers(reader, devshmDir)
 
 	var wres *want.Result
+	var pres *probe.Result
 	if wantOpt.set {
 		r := want.Judge(wantOpt.n, rep, pos)
 		wres = &r
+		if *probeOpt {
+			// Each probe touches only its own ledger; the OS layer reports
+			// raw attempts and internal/probe applies the one-way rule.
+			applied := probe.Apply(r, procfs.ProbeSysV(reader, wantOpt.n), procfs.ProbePosix(devshmDir))
+			pres = &applied
+			wres = &pres.After
+		}
 	}
 
-	if err := render(stdout, rep, pos, files, wres); err != nil {
+	if err := render(stdout, rep, pos, files, wres, pres); err != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
 		return 3
 	}
 	code := 0
 	if !rep.Complete() || !pos.Complete() || !files.Complete() {
+		code = 3
+	}
+	if pres != nil && pres.HasProblem() {
 		code = 3
 	}
 	if wres != nil {
@@ -221,7 +243,7 @@ func (e *errWriter) str(s string) {
 	_, e.err = io.WriteString(e.w, s)
 }
 
-func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, wres *want.Result) error {
+func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, wres *want.Result, pres *probe.Result) error {
 	e := &errWriter{w: w}
 	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
 	renderLimits(e, rep.Limits)
@@ -230,19 +252,29 @@ func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.
 	renderPosix(e, pos)
 	renderFiles(e, files)
 	if wres != nil {
-		renderWant(e, wres)
+		renderWant(e, wres, pres)
 	}
 	problems := append(append(append([]string{}, rep.Problems...), pos.Problems...), files.Problems...)
+	if pres != nil {
+		problems = append(problems, pres.Problems()...)
+	}
 	renderProblems(e, problems)
 	return e.err
 }
 
 // renderWant prints the two verdicts side by side without ever combining
-// them: the System V and /dev/shm ledgers are different budgets.
-func renderWant(e *errWriter, r *want.Result) {
+// them: the System V and /dev/shm ledgers are different budgets. With
+// -probe each verdict line is followed by its own ledger's evidence line.
+func renderWant(e *errWriter, r *want.Result, pr *probe.Result) {
 	e.printf("want %d bytes (a new System V segment and a new /dev/shm file, judged separately: the two ledgers are never added together)\n", r.Bytes)
 	e.printf("  sysv: %s\n", r.SysV.Describe())
+	if pr != nil {
+		e.printf("  sysv probe: %s\n", pr.SysV.Line())
+	}
 	e.printf("  posix: %s\n", r.Posix.Describe())
+	if pr != nil {
+		e.printf("  posix probe: %s\n", pr.Posix.Line())
+	}
 	if r.Posix.Note != "" {
 		e.printf("  posix size= note: %s\n", r.Posix.Note)
 	}
