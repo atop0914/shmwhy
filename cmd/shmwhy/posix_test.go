@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/atop0914/shmwhy/internal/env"
 	"github.com/atop0914/shmwhy/internal/ledger"
 	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/procfs"
@@ -395,7 +396,7 @@ func TestRenderPosixSaturationIsDisclosed(t *testing.T) {
 		},
 		Entries: posixshm.Entries{Known: true, Files: 1, Bytes: math.MaxUint64, BytesSat: true},
 	}
-	if err := render(&buf, ledger.Report{}, pos, shmfiles.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, pos, shmfiles.Report{}, env.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()

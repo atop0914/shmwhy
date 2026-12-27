@@ -62,6 +62,10 @@ func lineByPrefix(t *testing.T, out, prefix string) string {
 func TestRunWantAllFits(t *testing.T) {
 	f := newFixture(t)
 	hugeSysV(t, f)
+	// A fully readable environment, so the all-fits output really has no
+	// "unknown" anywhere: an unknown environment line would be legitimate
+	// but this test is about the all-fits verdict wording.
+	addKnownEnvironment(t, f)
 	o, code := runWant(t, f, 1000)
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0\n--- output ---\n%s", code, o)

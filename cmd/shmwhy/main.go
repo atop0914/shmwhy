@@ -17,6 +17,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/atop0914/shmwhy/internal/env"
 	"github.com/atop0914/shmwhy/internal/ledger"
 	"github.com/atop0914/shmwhy/internal/limits"
 	"github.com/atop0914/shmwhy/internal/posixshm"
@@ -34,6 +35,12 @@ limits, every segment in <proc>/sysvipc/shm, and which processes
 <proc>/<pid>/maps can tie to a segment) and, separately, the POSIX /dev/shm
 ledger (statfs capacity, the declared size= option, the directory listing and
 the file-level inode ledger of named and unlinked-but-open files).
+
+An environment section follows the limits: this process's IPC namespace
+compared with pid 1 (never called initial), the /dev/shm mount type and
+whether its size= option is declared or measured, and whether the user
+namespace is trivial. An unknown environment line never changes the exit
+status.
 
   -proc DIR    procfs root to read (default /proc)
   -sys DIR     sysctl root to read (default /proc/sys)
@@ -96,6 +103,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	rep := ledger.Build(lim, table, tableErr, scanMaps(reader))
 	devshmDir := filepath.Clean(*devshm)
 	pos, files := measureLedgers(reader, devshmDir)
+	// The environment is a description, not a verdict: an unreadable
+	// namespace link or uid_map prints an unknown line and never moves the
+	// exit status below.
+	envRep := measureEnvironment(reader, devshmDir, pos)
 
 	var wres *want.Result
 	var pres *probe.Result
@@ -111,7 +122,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if err := render(stdout, rep, pos, files, wres, pres); err != nil {
+	if err := render(stdout, rep, pos, files, envRep, wres, pres); err != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
 		return 3
 	}
@@ -196,6 +207,29 @@ func measureLedgers(r procfs.Reader, devshm string) (posixshm.Report, shmfiles.R
 	return pos, files
 }
 
+// measureEnvironment collects the three environment statements: this
+// process's IPC namespace link compared with pid 1's, the /dev/shm mount
+// facts the POSIX ledger already read, and the user namespace's uid_map.
+// Each reading keeps its own error; a failure becomes an unknown line with
+// a reason and never makes the report incomplete or changes the exit status.
+func measureEnvironment(r procfs.Reader, devshm string, pos posixshm.Report) env.Report {
+	selfLink, selfErr := procfs.ReadNSLink(filepath.Join(r.Proc, "self", "ns", "ipc"))
+	pid1Link, pid1Err := procfs.ReadNSLink(filepath.Join(r.Proc, "1", "ns", "ipc"))
+	uidMap, uidErr := r.UIDMap()
+	return env.Build(env.Input{
+		DevShm:    devshm,
+		Mount:     pos.Mount,
+		MountErr:  pos.MountErr,
+		Compare:   pos.Compare,
+		SelfLink:  selfLink,
+		SelfErr:   selfErr,
+		PID1Link:  pid1Link,
+		PID1Err:   pid1Err,
+		UIDMap:    uidMap,
+		UIDMapErr: uidErr,
+	})
+}
+
 // scanMaps reads every process's maps body it is allowed to read. A process
 // that vanished between listing and reading is normal churn; anything else is
 // a gap and travels with its reason.
@@ -243,10 +277,11 @@ func (e *errWriter) str(s string) {
 	_, e.err = io.WriteString(e.w, s)
 }
 
-func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, wres *want.Result, pres *probe.Result) error {
+func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, er env.Report, wres *want.Result, pres *probe.Result) error {
 	e := &errWriter{w: w}
 	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
 	renderLimits(e, rep.Limits)
+	renderEnvironment(e, er)
 	renderLedger(e, rep)
 	renderMaps(e, rep.Maps)
 	renderPosix(e, pos)
@@ -260,6 +295,18 @@ func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.
 	}
 	renderProblems(e, problems)
 	return e.err
+}
+
+// renderEnvironment prints the environment section between the limits and
+// the ledger: it says what this process sees when it measures. An unknown
+// line keeps its place and its reason; it is never dropped and never
+// changes the exit status.
+func renderEnvironment(e *errWriter, r env.Report) {
+	e.str("environment (what this process sees when it measures: its own view, not a claim about the machine as a whole; a line that could not be read stays in place and never changes the exit status)\n")
+	for _, line := range r.Lines() {
+		e.str(line)
+		e.str("\n")
+	}
 }
 
 // renderWant prints the two verdicts side by side without ever combining
