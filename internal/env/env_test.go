@@ -77,6 +77,7 @@ func TestIPCNSStates(t *testing.T) {
 		{"pid1 unreadable", self, nil, procfs.NSLink{}, errors.New("readlink /proc/1/ns/ipc: no such file or directory"), Unknown, "unknown: pid 1: readlink"},
 		{"both unreadable", procfs.NSLink{}, errors.New("self failed"), procfs.NSLink{}, errors.New("pid 1 failed"), Unknown, "this process: self failed; pid 1: pid 1 failed"},
 		{"zero inodes never same", procfs.NSLink{}, nil, procfs.NSLink{}, nil, Unknown, "unknown: this process: link reports inode 0"},
+		{"ipc kind zero inodes never same", procfs.NSLink{Text: "ipc:[0]", Kind: "ipc"}, nil, procfs.NSLink{Text: "ipc:[0]", Kind: "ipc"}, nil, Unknown, "unknown: this process: link reports inode 0"},
 		{"self wrong kind", ipcLink("net", 4026532221), nil, self, nil, Unknown, `unknown: this process: link names "net", not an ipc namespace`},
 		{"pid1 wrong kind", self, nil, ipcLink("mnt", 4026532221), nil, Unknown, `unknown: pid 1: link names "mnt", not an ipc namespace`},
 	}
