@@ -281,7 +281,7 @@ func TestRunEnvironmentSectionOrderAndWant(t *testing.T) {
 	if limitsAt < 0 || envAt < 0 || ledgerAt < 0 || posixAt < 0 {
 		t.Fatalf("missing sections: limits=%d env=%d ledger=%d posix=%d\n%s", limitsAt, envAt, ledgerAt, posixAt, plain)
 	}
-	if !(limitsAt < envAt && envAt < ledgerAt && ledgerAt < posixAt) {
+	if limitsAt >= envAt || envAt >= ledgerAt || ledgerAt >= posixAt {
 		t.Errorf("section order wrong: limits=%d env=%d ledger=%d posix=%d\n%s", limitsAt, envAt, ledgerAt, posixAt, plain)
 	}
 
