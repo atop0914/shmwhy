@@ -15,7 +15,10 @@ import (
 func ReadNSLink(path string) (NSLink, error) {
 	text, err := os.Readlink(path)
 	if err != nil {
-		return NSLink{}, fmt.Errorf("readlink %s: %w", path, err)
+		// os.Readlink already returns a *PathError that names the operation
+		// and the path ("readlink /proc/1/ns/ipc: permission denied"); wrapping
+		// it again would print the path twice.
+		return NSLink{}, err
 	}
 	link, perr := ParseNSLink(text)
 	if perr != nil {
