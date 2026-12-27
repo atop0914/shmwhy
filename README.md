@@ -5,14 +5,16 @@ and what leaked.
 
 `shmwhy` reads the Linux kernel's text interfaces — `/proc/sysvipc/shm`,
 `/proc/sys/kernel/{shmmax,shmall,shmmni}`, `/proc/<pid>/maps`,
-`/proc/self/mountinfo`, `statfs(2)` and the `/dev/shm` directory listing —
+`/proc/self/mountinfo`, `/proc/self/ns/ipc`, `/proc/1/ns/ipc`,
+`/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 5 of 12**. Day 3 added `-want N`; Day 4 added the file-level
-inode ledger of `/dev/shm`; Day 5 adds `-probe` (with `-want N`): one real
-allocation per ledger, removed at once, whose evidence is `granted`,
-`refused` or `no-evidence` and can only make a verdict more conservative.
-What is printed below is what the binary does today.
+Status: **Day 6 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
+adds the `environment` section: this process's IPC namespace compared with
+pid 1, the `/dev/shm` mount type and whether its `size=` is declared or
+measured, and whether the user namespace is trivial. What is printed below
+is what the binary does today.
 
 ## Usage
 
@@ -39,9 +41,10 @@ unknown or the report itself is incomplete. `unknown` outranks `blocked`
 (`3 > 1 > 0`); a report that could not be read keeps exit 3 even when a
 known ceiling already says blocked.
 
-The POSIX section is printed after the System V sections (limits, ledger,
-maps) because the capacity is the second ledger, not a column of the first.
-A complete POSIX section inside a container looks like this:
+The POSIX section is printed after the System V sections (limits,
+environment, ledger, maps) because the capacity is the second ledger, not a
+column of the first. A complete POSIX section inside a container looks like
+this:
 
 ```
 posix shared memory (/dev/shm; a separate ledger: SysV bytes are not counted here and these bytes are not in the SysV totals)
@@ -77,6 +80,45 @@ ledger becomes:
     inode  dev  uid  size  page upper bound  source  holders    path
     2      172  0    5000  8192              named   none seen  /dev/shm/probe.bin
 ```
+
+## The environment section (`environment`)
+
+Between the limits and the ledger the report states what this process sees
+when it measures, so the numbers can be read in context:
+
+```
+environment (what this process sees when it measures: its own view, not a claim about the machine as a whole; a line that could not be read stays in place and never changes the exit status)
+  ipc namespace: same as pid 1 (ipc:[4026532644])
+  devshm (/dev/shm): fstype tmpfs; size=65536k = 67108864 bytes is declared in the mount options and matches the statfs total 67108864 (a declared value, not a measured capacity)
+  user namespace: trivial (uid_map is the single full-range mapping 0 0 4294967295)
+```
+
+Each line has three states and the zero value is `unknown`:
+
+- **ipc namespace** — compares `<proc>/self/ns/ipc` with `<proc>/1/ns/ipc`
+  and says only `same as pid 1`, `different from pid 1`, or `unknown` with
+  the reason (unreadable link, malformed text, inode 0, a link that names
+  another namespace kind). It never says `initial`: inside a container pid 1
+  is the container's init, so equality with it proves nothing about the
+  machine's initial namespace. Inode 0 is rejected as unparseable, so two
+  failures can never compare equal and be printed as `same`.
+- **devshm** — the fstype `mountinfo` really names for `<devshm>` and the
+  same `size=` comparison states the POSIX section uses (`matches`,
+  `differs`, `cannot compare`, `not declared`, `not tmpfs`). A declared
+  `size=` is always named as declared, never as a measured capacity; a
+  non-tmpfs mount gets its real fstype and no `size=` default; a mount point
+  `mountinfo` does not list is printed as `not listed in mountinfo` with no
+  fstype or `size=` claim.
+- **user namespace** — `trivial` only when `<proc>/self/uid_map` is exactly
+  the single full-range mapping `0 0 4294967295`. Any other well-formed
+  mapping is `non-trivial` (the report says how many lines or which single
+  range); an empty, ragged or non-numeric `uid_map` is `unknown`, never
+  `trivial`.
+
+An unreadable line stays in place with `unknown: <reason>` and **never
+changes the exit status**: it is a description, not a verdict, so a complete
+report stays exit 0 and an incomplete one stays exit 3. The section is
+printed with and without `-want`, and its lines are identical in both runs.
 
 ## The file-level ledger (`files (inode ledger)`)
 
@@ -180,6 +222,10 @@ limits
   shmmax  68719476736 bytes
   shmall  268435456 pages = 1099511627776 bytes
   shmmni  4096 segments
+environment (what this process sees when it measures: its own view, not a claim about the machine as a whole; a line that could not be read stays in place and never changes the exit status)
+  ipc namespace: same as pid 1 (ipc:[4026532644])
+  devshm (/dev/shm): fstype tmpfs; size=65536k = 67108864 bytes is declared in the mount options and matches the statfs total 67108864 (a declared value, not a measured capacity)
+  user namespace: trivial (uid_map is the single full-range mapping 0 0 4294967295)
 ledger
   segments 2, attached 2, marked-for-deletion 1, unattached 0
   bytes 8192 total, 8192 attached
@@ -266,8 +312,8 @@ How each probe stays small and cleans up after itself:
   refuses to answer there with exit 3).
 - **A probe is an observation with a tiny transient side effect**, not a
   reservation: another process can take the room right after the probe
-  cleans up, and `granted` says nothing about that. The next round adds JSON
-  and the docs gate.
+  cleans up, and `granted` says nothing about that. The next round adds the
+  sem and msg families under the same rules.
 
 ## What it can and cannot say
 
@@ -319,6 +365,12 @@ How each probe stays small and cleans up after itself:
   statfs avail. No verdict adds the two ledgers together, and an unknown
   input is reported as `unknown` (exit 3) rather than optimistically as
   `fits`.
+- **The environment section describes this process, not the machine.** It
+  compares the IPC namespace with pid 1 (never calling it `initial`), names
+  the fstype `mountinfo` really reports with a declared `size=` always
+  labelled as declared, and judges the user namespace only from `uid_map`
+  text. A line that could not be read is `unknown` with its reason and never
+  changes the exit status.
 
 ## Development
 
