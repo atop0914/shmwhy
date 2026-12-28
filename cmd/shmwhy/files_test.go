@@ -18,6 +18,7 @@ import (
 	"github.com/atop0914/shmwhy/internal/ledger"
 	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/procfs"
+	"github.com/atop0914/shmwhy/internal/semmsg"
 	"github.com/atop0914/shmwhy/internal/shmfiles"
 )
 
@@ -416,7 +417,7 @@ func TestRenderFilesExceedsIsLoud(t *testing.T) {
 		t.Fatalf("fixture report Exceeds=%v by %d, want true by 4096", files.Exceeds, files.ExceedsBy)
 	}
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()
@@ -441,7 +442,7 @@ func TestRenderFilesUnknownSizeAndOwner(t *testing.T) {
 		t.Fatalf("maps-only unlinked file must be incomplete (unknown size/owner)")
 	}
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()
@@ -478,7 +479,7 @@ func TestRenderFilesUnknownPageSize(t *testing.T) {
 		StatUsed: 4096, StatUsedKnown: true, PageSize: 0,
 	})
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()
@@ -511,7 +512,7 @@ func TestRenderFilesEntriesUnknown(t *testing.T) {
 		StatUsedKnown: false, PageSize: 4096,
 	})
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()
@@ -545,7 +546,7 @@ func TestRenderFilesTopTenLimit(t *testing.T) {
 		DevShm: "/dev/shm", Entries: entries, StatUsed: 1 << 20, StatUsedKnown: true, PageSize: 4096,
 	})
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()
@@ -582,7 +583,7 @@ func TestRenderFilesIncompleteHoldersAndLowerBound(t *testing.T) {
 		StatUsed: 1 << 20, StatUsedKnown: true, PageSize: 4096,
 	})
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()
@@ -620,7 +621,7 @@ func TestRenderFilesSaturatedNumbers(t *testing.T) {
 		UnaccountedNote: "statfs used or the page upper bound is saturated at 2^64-1, so the difference cannot be computed",
 	}
 	var buf bytes.Buffer
-	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, nil, nil); err != nil {
+	if err := render(&buf, ledger.Report{}, posixshm.Report{}, files, env.Report{}, semmsg.Report{}, nil, nil); err != nil {
 		t.Fatalf("render: %v", err)
 	}
 	o := buf.String()

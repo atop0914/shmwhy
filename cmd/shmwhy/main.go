@@ -23,6 +23,7 @@ import (
 	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/probe"
 	"github.com/atop0914/shmwhy/internal/procfs"
+	"github.com/atop0914/shmwhy/internal/semmsg"
 	"github.com/atop0914/shmwhy/internal/shmfiles"
 	"github.com/atop0914/shmwhy/internal/sysvipc"
 	"github.com/atop0914/shmwhy/internal/want"
@@ -35,6 +36,12 @@ limits, every segment in <proc>/sysvipc/shm, and which processes
 <proc>/<pid>/maps can tie to a segment) and, separately, the POSIX /dev/shm
 ledger (statfs capacity, the declared size= option, the directory listing and
 the file-level inode ledger of named and unlinked-but-open files).
+
+Between the maps and the POSIX ledger the report also describes the other two
+System V IPC families under the same rules: sem (<proc>/sysvipc/sem and
+kernel.sem) and msg (<proc>/sysvipc/msg and kernel.msgmni/msgmax/msgmnb).
+They are separate from the shm ledger and a -want verdict never judges them;
+an unreadable limit or table makes the report incomplete.
 
 An environment section follows the limits: this process's IPC namespace
 compared with pid 1 (never called initial), the /dev/shm mount type and
@@ -107,6 +114,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// namespace link or uid_map prints an unknown line and never moves the
 	// exit status below.
 	envRep := measureEnvironment(reader, devshmDir, pos)
+	// The sem and msg families use the same strict rules but are their own
+	// sections: they never enter the shm ledger or a -want verdict.
+	smRep := measureSemMsg(reader)
 
 	var wres *want.Result
 	var pres *probe.Result
@@ -122,12 +132,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if err := render(stdout, rep, pos, files, envRep, wres, pres); err != nil {
+	if err := render(stdout, rep, pos, files, envRep, smRep, wres, pres); err != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
 		return 3
 	}
 	code := 0
-	if !rep.Complete() || !pos.Complete() || !files.Complete() {
+	if !rep.Complete() || !pos.Complete() || !files.Complete() || !smRep.Complete() {
 		code = 3
 	}
 	if pres != nil && pres.HasProblem() {
@@ -277,19 +287,20 @@ func (e *errWriter) str(s string) {
 	_, e.err = io.WriteString(e.w, s)
 }
 
-func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, er env.Report, wres *want.Result, pres *probe.Result) error {
+func render(w io.Writer, rep ledger.Report, pos posixshm.Report, files shmfiles.Report, er env.Report, sm semmsg.Report, wres *want.Result, pres *probe.Result) error {
 	e := &errWriter{w: w}
 	e.str("sysv shared memory (System V IPC, this IPC namespace)\n")
 	renderLimits(e, rep.Limits)
 	renderEnvironment(e, er)
 	renderLedger(e, rep)
 	renderMaps(e, rep.Maps)
+	renderSemMsg(e, sm)
 	renderPosix(e, pos)
 	renderFiles(e, files)
 	if wres != nil {
 		renderWant(e, wres, pres)
 	}
-	problems := append(append(append([]string{}, rep.Problems...), pos.Problems...), files.Problems...)
+	problems := append(append(append(append([]string{}, rep.Problems...), sm.Problems...), pos.Problems...), files.Problems...)
 	if pres != nil {
 		problems = append(problems, pres.Problems()...)
 	}

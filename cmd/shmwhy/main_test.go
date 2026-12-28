@@ -59,6 +59,10 @@ func newFixture(t *testing.T) fixture {
 		segRow("0", "2", "600", "16384", "0", "1000"),
 	}, "\n") + "\n"
 	writeFile(t, filepath.Join(proc, "sysvipc", "shm"), table)
+	// Empty but readable sem and msg tables: a complete report needs every
+	// family readable, and an empty table is "really none", not unknown.
+	writeFile(t, filepath.Join(proc, "sysvipc", "sem"), testSemHeader+"\n")
+	writeFile(t, filepath.Join(proc, "sysvipc", "msg"), testMsgHeader+"\n")
 
 	maps100 := strings.Join([]string{
 		"74d1-74d2 rw-s 00000000 00:01 0 /SYSV12345678 (deleted)",
@@ -80,6 +84,12 @@ func newFixture(t *testing.T) fixture {
 	writeFile(t, filepath.Join(sys, "kernel", "shmmax"), "68719476736\n")
 	writeFile(t, filepath.Join(sys, "kernel", "shmall"), "268435456\n")
 	writeFile(t, filepath.Join(sys, "kernel", "shmmni"), "4096\n")
+	// kernel.sem is one line of four tab-separated numbers; the msg limits
+	// are three independent files.
+	writeFile(t, filepath.Join(sys, "kernel", "sem"), "32000\t1024000000\t500\t32000\n")
+	writeFile(t, filepath.Join(sys, "kernel", "msgmni"), "32000\n")
+	writeFile(t, filepath.Join(sys, "kernel", "msgmax"), "8192\n")
+	writeFile(t, filepath.Join(sys, "kernel", "msgmnb"), "16384\n")
 
 	return fixture{proc: proc, sys: sys, devshm: devshm}
 }
