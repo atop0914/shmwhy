@@ -71,7 +71,7 @@ func TestRunEmptySemMsgSectionsArePrintedInPlace(t *testing.T) {
 	if mapsAt < 0 || semAt < 0 || msgAt < 0 || posixAt < 0 {
 		t.Fatalf("missing one of the section headers: maps=%d sem=%d msg=%d posix=%d\n%s", mapsAt, semAt, msgAt, posixAt, o)
 	}
-	if !(mapsAt < semAt && semAt < msgAt && msgAt < posixAt) {
+	if mapsAt >= semAt || semAt >= msgAt || msgAt >= posixAt {
 		t.Errorf("section order = maps %d, sem %d, msg %d, posix %d; want maps < sem < msg < posix", mapsAt, semAt, msgAt, posixAt)
 	}
 	if strings.Contains(o, "incomplete") {
