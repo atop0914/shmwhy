@@ -55,12 +55,23 @@ func ParseUint(text string) (uint64, error) {
 
 // FromBytes turns the result of reading one sysctl file into a Quantity.
 func FromBytes(data []byte, readErr error) Quantity {
+	return FromBytesAt(data, readErr, "")
+}
+
+// FromBytesAt is FromBytes with a source label prefixed to parse errors. A
+// read error is left as the OS returned it, because a *PathError already
+// names the path and prefixing it would print the path twice.
+func FromBytesAt(data []byte, readErr error, source string) Quantity {
 	if readErr != nil {
 		return Quantity{Reason: readErr.Error()}
 	}
 	v, err := ParseUint(string(data))
 	if err != nil {
-		return Quantity{Reason: err.Error()}
+		reason := err.Error()
+		if source != "" {
+			reason = source + ": " + reason
+		}
+		return Quantity{Reason: reason}
 	}
 	return Quantity{Known: true, Value: v}
 }

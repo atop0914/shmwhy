@@ -27,10 +27,26 @@ func (r Reader) ShmTable() ([]byte, error) {
 	return os.ReadFile(filepath.Join(r.Proc, "sysvipc", "shm"))
 }
 
+// SemTable reads <proc>/sysvipc/sem.
+func (r Reader) SemTable() ([]byte, error) {
+	return os.ReadFile(filepath.Join(r.Proc, "sysvipc", "sem"))
+}
+
+// MsgTable reads <proc>/sysvipc/msg.
+func (r Reader) MsgTable() ([]byte, error) {
+	return os.ReadFile(filepath.Join(r.Proc, "sysvipc", "msg"))
+}
+
+// SysctlPath is the file <sys>/kernel/<name> reads from. It is exposed so
+// messages about a malformed value can name the same path a read error does.
+func (r Reader) SysctlPath(name string) string {
+	return filepath.Join(r.Sys, "kernel", name)
+}
+
 // Sysctl reads <sys>/kernel/<name>. Every name reachable this way is a
 // kernel.* sysctl; that is the only subtree shmwhy needs.
 func (r Reader) Sysctl(name string) ([]byte, error) {
-	return os.ReadFile(filepath.Join(r.Sys, "kernel", name))
+	return os.ReadFile(r.SysctlPath(name))
 }
 
 // PIDs lists the numeric entries of <proc>, ascending. Entries that are not
