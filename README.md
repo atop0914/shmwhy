@@ -4,17 +4,19 @@ Explain why shared memory is full: which ceiling, whose memory, who holds it,
 and what leaked.
 
 `shmwhy` reads the Linux kernel's text interfaces — `/proc/sysvipc/shm`,
-`/proc/sys/kernel/{shmmax,shmall,shmmni}`, `/proc/<pid>/maps`,
+`/proc/sysvipc/sem`, `/proc/sysvipc/msg`,
+`/proc/sys/kernel/{shmmax,shmall,shmmni}`, `/proc/sys/kernel/sem`,
+`/proc/sys/kernel/{msgmni,msgmax,msgmnb}`, `/proc/<pid>/maps`,
 `/proc/self/mountinfo`, `/proc/self/ns/ipc`, `/proc/1/ns/ipc`,
 `/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 6 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+Status: **Day 7 of 12**. Day 3 added `-want N`; Day 4 added the file-level
 inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
-adds the `environment` section: this process's IPC namespace compared with
-pid 1, the `/dev/shm` mount type and whether its `size=` is declared or
-measured, and whether the user namespace is trivial. What is printed below
-is what the binary does today.
+added the `environment` section; Day 7 adds the `sem` and `msg` sections
+(System V semaphores and message queues) under the same strict parsing and
+unknown-is-not-zero rules. What is printed below is what the binary does
+today.
 
 ## Usage
 
@@ -42,9 +44,9 @@ unknown or the report itself is incomplete. `unknown` outranks `blocked`
 known ceiling already says blocked.
 
 The POSIX section is printed after the System V sections (limits,
-environment, ledger, maps) because the capacity is the second ledger, not a
-column of the first. A complete POSIX section inside a container looks like
-this:
+environment, ledger, maps, sem, msg) because the capacity is the second
+ledger, not a column of the first. A complete POSIX section inside a container
+looks like this:
 
 ```
 posix shared memory (/dev/shm; a separate ledger: SysV bytes are not counted here and these bytes are not in the SysV totals)
@@ -312,8 +314,86 @@ How each probe stays small and cleans up after itself:
   refuses to answer there with exit 3).
 - **A probe is an observation with a tiny transient side effect**, not a
   reservation: another process can take the room right after the probe
-  cleans up, and `granted` says nothing about that. The next round adds the
-  sem and msg families under the same rules.
+  cleans up, and `granted` says nothing about that.
+
+## The sem and msg families (`sem`, `msg`)
+
+`/proc/sysvipc/sem` and `/proc/sysvipc/msg` list System V semaphores and
+message queues in the same IPC namespace as the shared-memory segments. They
+are kernel accounting separate from shared memory, so they are printed in two
+extra sections after `maps` and before the POSIX ledger, and they are **not**
+part of the shm ledger, **not** judged by `-want`, and never probed. Their
+numbers never move a `sysv:` verdict, and a failure here never changes the shm
+totals or the `-want` section. A real sample with one set of three semaphores
+and one empty queue (created with `ipcmk`) looks like this:
+
+```
+sem (System V semaphores, this IPC namespace; separate from the shm ledger and never judged by -want)
+limits (kernel.sem: SEMMSL SEMMNS SEMOPM SEMMNI)
+  SEMMSL 32000 (max semaphores per set), SEMMNS 1024000000 (max semaphores in this IPC namespace), SEMOPM 500 (max operations per semop call), SEMMNI 32000 (max semaphore sets)
+table
+  sets 1, semaphores 3
+  semid  key         perms  nsems  uid  gid
+  0      0xf39535d1  0644   3      0    0
+  by uid
+    uid  sets  semaphores
+    0    1     3
+msg (System V message queues, this IPC namespace; separate from the shm ledger and never judged by -want)
+limits
+  msgmni 32000 queues (max queues in this IPC namespace)
+  msgmax 8192 bytes (max bytes in one message)
+  msgmnb 16384 bytes (max bytes in one queue)
+table
+  queues 1, queued bytes 0
+  msqid  key         perms  cbytes  qnum  uid  gid
+  0      0x741a5147  0644   0       0     0    0
+  by uid
+    uid  queues  cbytes
+    0    1       0
+```
+
+What is read and how it behaves:
+
+- **`sem` limits — `kernel.sem` is one group of four numbers.**
+  `<sys>/kernel/sem` is `32000 1024000000 500 32000`: `SEMMSL` (semaphores per
+  set), `SEMMNS` (semaphores in this IPC namespace), `SEMOPM` (operations per
+  `semop` call) and `SEMMNI` (semaphore sets). The file must hold exactly four
+  decimal numbers; three numbers or a non-number makes the whole limit group
+  `unknown` — never the first three accepted and the fourth defaulted.
+- **`msg` limits — three independent files.** `<sys>/kernel/msgmni` (queues),
+  `msgmax` (bytes in one message) and `msgmnb` (bytes in one queue) each
+  print `unknown: <reason>` on their own and never turn the others into zero.
+- **A partial table is not a table.** Both tables are parsed with the same
+  strictness as the shm table: the header columns must match exactly and in
+  order, and every row must have the full column count and parse as decimal or
+  octal. A ragged row, an unknown column, a negative number, a non-octal perms
+  field, or a good row followed by a bad one makes the whole table `unknown`
+  with the source path and line number; no row is listed and no total is
+  printed. An empty table with only its header is a real answer:
+  `no System V semaphore sets in this IPC namespace` or
+  `no System V message queues in this IPC namespace`.
+- **`unknown` is not zero and makes the report incomplete.** A table or limit
+  that cannot be read or parsed prints `unknown: <reason>` and adds one entry
+  to `incomplete`, so the exit status is 3. It never prints `sets 0` or
+  `queues 0`.
+- **The `sem` table keeps the identifying columns.** `semid`, `key`, `perms`
+  (octal, e.g. `0600`), `nsems`, `uid`, `gid`. `otime` and `ctime` are parsed
+  to validate each row but are not printed. Totals print the number of sets
+  and the sum of `nsems`; a `by uid` table sums sets and semaphores per owner.
+- **The `msg` table keeps the identifying columns.** `msqid`, `key`, `perms`,
+  `cbytes`, `qnum`, `uid`, `gid`. `lspid`, `lrpid`, `stime`, `rtime` and
+  `ctime` are parsed to validate each row but are not printed. Totals print
+  the number of queues and the sum of `cbytes`; a `by uid` table sums queues
+  and bytes per owner.
+- **Ordering is fixed.** Rows sort by `semid` / `msqid` ascending. The sem
+  `by uid` table sorts by sets descending, then semaphores descending, then
+  uid ascending; the msg `by uid` table sorts by bytes descending, then
+  queues descending, then uid ascending.
+- **Overflow is saturated, not wrapped.** Adding `nsems` or `cbytes` uses the
+  same saturating arithmetic as the shm ledger (`saturated at 2^64-1`).
+- **These two sections are not shared-memory books.** Bytes and counts in
+  `sem` and `msg` are never added to the shm ledger or the POSIX file ledger,
+  and shm segment counts never appear in them.
 
 ## What it can and cannot say
 
@@ -371,6 +451,15 @@ How each probe stays small and cleans up after itself:
   labelled as declared, and judges the user namespace only from `uid_map`
   text. A line that could not be read is `unknown` with its reason and never
   changes the exit status.
+- **`sem` and `msg` are separate books, not more shared memory.** System V
+  semaphores and message queues are listed so the System V IPC namespace is
+  visible in full, but their sets, semaphores, queues and queued bytes are
+  never added to the shm ledger or the `/dev/shm` ledger, and `-want` judges
+  only shared-memory segments (never `sem` or `msg`). Their tables follow the
+  same rule as the shm table: a partial or unreadable table is `unknown` with
+  its reason, never zero, and makes the exit status 3. The omitted `sem` and
+  `msg` columns (`otime`, `ctime`, `lspid`, `lrpid`, `stime`, `rtime`) are
+  still parsed and validated.
 
 ## Development
 
