@@ -25,7 +25,6 @@ import (
 	"github.com/atop0914/shmwhy/internal/procfs"
 	"github.com/atop0914/shmwhy/internal/semmsg"
 	"github.com/atop0914/shmwhy/internal/shmfiles"
-	"github.com/atop0914/shmwhy/internal/sysvipc"
 	"github.com/atop0914/shmwhy/internal/want"
 )
 
@@ -676,7 +675,7 @@ func renderSegmentTable(rows []ledger.SegmentRow) (string, error) {
 	for _, row := range rows {
 		s := row.Segment
 		if _, err := fmt.Fprintf(tw, "  %d\t0x%s\t%d\t%d\t%04o\t%s\t%s\n",
-			s.ShmID, s.HexKey(), s.Size, s.NAttch, s.Mode, segmentState(s), holdersText(row)); err != nil {
+			s.ShmID, s.HexKey(), s.Size, s.NAttch, s.Mode, row.State(), holdersText(row)); err != nil {
 			return "", err
 		}
 	}
@@ -704,16 +703,6 @@ func renderUIDTable(rows []ledger.UIDRow) (string, error) {
 		return "", err
 	}
 	return b.String(), nil
-}
-
-func segmentState(s sysvipc.Segment) string {
-	if s.Dest() {
-		return "marked-for-deletion"
-	}
-	if s.NAttch > 0 {
-		return "attached"
-	}
-	return "unattached"
 }
 
 func holdersText(row ledger.SegmentRow) string {

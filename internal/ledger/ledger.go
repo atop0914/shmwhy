@@ -38,6 +38,27 @@ type Scan struct {
 	Vanished  int
 }
 
+// Segment state words, shared by the text and JSON reports so the two can
+// never name the same row differently.
+const (
+	StateAttached          = "attached"
+	StateUnattached        = "unattached"
+	StateMarkedForDeletion = "marked-for-deletion"
+)
+
+// State names the row's state: marked-for-deletion wins over attached and
+// attached wins over unattached.
+func (r SegmentRow) State() string {
+	switch {
+	case r.Segment.Dest():
+		return StateMarkedForDeletion
+	case r.Segment.NAttch > 0:
+		return StateAttached
+	default:
+		return StateUnattached
+	}
+}
+
 // SegmentRow is one table row plus what the maps files could say about its
 // holders. Attributed is false when the key cannot name a single segment
 // (key 0: private, or removed by IPC_RMID); such rows carry a Note instead of
