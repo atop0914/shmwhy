@@ -23,12 +23,13 @@ import (
 	"github.com/atop0914/shmwhy/internal/posixshm"
 	"github.com/atop0914/shmwhy/internal/probe"
 	"github.com/atop0914/shmwhy/internal/procfs"
+	"github.com/atop0914/shmwhy/internal/reportjson"
 	"github.com/atop0914/shmwhy/internal/semmsg"
 	"github.com/atop0914/shmwhy/internal/shmfiles"
 	"github.com/atop0914/shmwhy/internal/want"
 )
 
-const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]]
+const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]] [-json]
 
 Reports the System V shared-memory ledger of this IPC namespace (the three
 limits, every segment in <proc>/sysvipc/shm, and which processes
@@ -58,6 +59,9 @@ status.
                System V segment removed at once; one page written to <devshm>
                and unlinked). granted / refused / no-evidence are kept apart
                and a refusal can only make a verdict more conservative
+  -json        write the report as one JSON document on stdout: null means
+               not measured, 0 and [] mean measured and empty; diagnostics
+               stay on stderr and the exit status is unchanged
 
 exit status: 0 complete (with -want: every ledger fits), 1 with -want: a
 ledger is certainly blocked, 2 usage error (including -probe without -want),
@@ -78,6 +82,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var wantOpt wantFlag
 	fsn.Var(&wantOpt, "want", "bytes a new System V segment or a new /dev/shm file would need (positive decimal)")
 	probeOpt := fsn.Bool("probe", false, "with -want N: really try one allocation per ledger (a refusal can only make a verdict more conservative)")
+	jsonOpt := fsn.Bool("json", false, "write the report as one JSON document on stdout (exit status unchanged)")
 	fsn.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
 	if err := fsn.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -131,8 +136,25 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	if err := render(stdout, rep, pos, files, envRep, smRep, wres, pres); err != nil {
-		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", err)
+	var writeErr error
+	if *jsonOpt {
+		// The JSON document is built from the very report values the text
+		// renderer prints; diagnostics go to stderr, stdout carries only JSON.
+		doc := reportjson.Build(reportjson.Input{
+			Ledger: rep,
+			Posix:  pos,
+			Files:  files,
+			Env:    envRep,
+			SemMsg: smRep,
+			Want:   wres,
+			Probe:  pres,
+		})
+		writeErr = reportjson.Encode(stdout, doc)
+	} else {
+		writeErr = render(stdout, rep, pos, files, envRep, smRep, wres, pres)
+	}
+	if writeErr != nil {
+		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", writeErr)
 		return 3
 	}
 	code := 0
