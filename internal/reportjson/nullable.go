@@ -90,7 +90,12 @@ func (n NullableUint) Reason() string { return n.reason }
 
 // MarshalJSON writes {"value": <number|null>, "reason": "<text>"}.
 func (n NullableUint) MarshalJSON() ([]byte, error) {
-	w := uintWire{Reason: n.reason}
+	reason := n.reason
+	if !n.known && reason == "" {
+		// Even the zero value must not encode an unknown without a reason.
+		reason = noReason
+	}
+	w := uintWire{Reason: reason}
 	if n.known {
 		v := n.value
 		w.Value = &v
@@ -184,7 +189,11 @@ func (b NullableBool) Reason() string { return b.reason }
 
 // MarshalJSON writes {"value": <bool|null>, "reason": "<text>"}.
 func (b NullableBool) MarshalJSON() ([]byte, error) {
-	w := boolWire{Reason: b.reason}
+	reason := b.reason
+	if !b.known && reason == "" {
+		reason = noReason
+	}
+	w := boolWire{Reason: reason}
 	if b.known {
 		v := b.value
 		w.Value = &v
