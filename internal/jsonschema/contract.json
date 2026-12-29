@@ -1,0 +1,1517 @@
+{
+  "schema_version": 1,
+  "root": {
+    "type": "object",
+    "nullable": false,
+    "fields": [
+      {
+        "name": "schema_version",
+        "type": "int"
+      },
+      {
+        "name": "limits",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "shmmax_bytes",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "shmall_pages",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "shmall_bytes",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "shmall_bytes_saturated",
+            "type": "nullable",
+            "of": "bool",
+            "reason": "string"
+          },
+          {
+            "name": "shmmni_segments",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "page_size_bytes",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          }
+        ]
+      },
+      {
+        "name": "environment",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "ipc_namespace",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "state",
+                "type": "enum",
+                "allowed": [
+                  "same-as-pid-one",
+                  "different",
+                  "unknown"
+                ]
+              },
+              {
+                "name": "self",
+                "type": "string"
+              },
+              {
+                "name": "pid1",
+                "type": "string"
+              },
+              {
+                "name": "reason",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "devshm",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "path",
+                "type": "string"
+              },
+              {
+                "name": "state",
+                "type": "enum",
+                "allowed": [
+                  "found",
+                  "not-found",
+                  "unknown"
+                ]
+              },
+              {
+                "name": "fstype",
+                "type": "string"
+              },
+              {
+                "name": "reason",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "user_namespace",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "state",
+                "type": "enum",
+                "allowed": [
+                  "trivial",
+                  "non-trivial",
+                  "unknown"
+                ]
+              },
+              {
+                "name": "detail",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "ledger",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "table_known",
+            "type": "bool"
+          },
+          {
+            "name": "table_reason",
+            "type": "string"
+          },
+          {
+            "name": "totals",
+            "type": "object",
+            "nullable": true,
+            "fields": [
+              {
+                "name": "segments",
+                "type": "int"
+              },
+              {
+                "name": "attached",
+                "type": "int"
+              },
+              {
+                "name": "marked_for_deletion",
+                "type": "int"
+              },
+              {
+                "name": "unattached",
+                "type": "int"
+              },
+              {
+                "name": "impossible",
+                "type": "int"
+              },
+              {
+                "name": "bytes",
+                "type": "uint64"
+              },
+              {
+                "name": "attached_bytes",
+                "type": "uint64"
+              }
+            ]
+          },
+          {
+            "name": "rows",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "shmid",
+                  "type": "int"
+                },
+                {
+                  "name": "key",
+                  "type": "uint32"
+                },
+                {
+                  "name": "size_bytes",
+                  "type": "uint64"
+                },
+                {
+                  "name": "nattch",
+                  "type": "int"
+                },
+                {
+                  "name": "perms",
+                  "type": "string"
+                },
+                {
+                  "name": "state",
+                  "type": "enum",
+                  "allowed": [
+                    "attached",
+                    "unattached",
+                    "marked-for-deletion"
+                  ]
+                },
+                {
+                  "name": "dest",
+                  "type": "bool"
+                },
+                {
+                  "name": "locked",
+                  "type": "bool"
+                },
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "gid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cuid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cgid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cpid",
+                  "type": "int"
+                },
+                {
+                  "name": "lpid",
+                  "type": "int"
+                },
+                {
+                  "name": "attributed",
+                  "type": "bool"
+                },
+                {
+                  "name": "holders",
+                  "type": "array",
+                  "nullable": true,
+                  "items": {
+                    "type": "int"
+                  }
+                },
+                {
+                  "name": "note",
+                  "type": "string"
+                }
+              ],
+              "excluded": [
+                "ATime",
+                "DTime",
+                "CTime"
+              ]
+            }
+          },
+          {
+            "name": "by_uid",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "segments",
+                  "type": "int"
+                },
+                {
+                  "name": "attached",
+                  "type": "int"
+                },
+                {
+                  "name": "bytes",
+                  "type": "uint64"
+                },
+                {
+                  "name": "attached_bytes",
+                  "type": "uint64"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "maps",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "list_reason",
+            "type": "string"
+          },
+          {
+            "name": "processes",
+            "type": "object",
+            "nullable": true,
+            "fields": [
+              {
+                "name": "seen",
+                "type": "int"
+              },
+              {
+                "name": "read",
+                "type": "int"
+              },
+              {
+                "name": "vanished",
+                "type": "int"
+              },
+              {
+                "name": "unreadable",
+                "type": "int"
+              }
+            ]
+          },
+          {
+            "name": "private_mappings",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "private_holders",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "int"
+            }
+          },
+          {
+            "name": "removed_key_mappings",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "key",
+                  "type": "uint32"
+                },
+                {
+                  "name": "mappings",
+                  "type": "int"
+                },
+                {
+                  "name": "pids",
+                  "type": "array",
+                  "nullable": false,
+                  "items": {
+                    "type": "int"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "malformed_names",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          }
+        ]
+      },
+      {
+        "name": "sem",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "limits",
+            "type": "object",
+            "nullable": true,
+            "fields": [
+              {
+                "name": "semmsl",
+                "type": "uint64"
+              },
+              {
+                "name": "semmns",
+                "type": "uint64"
+              },
+              {
+                "name": "semopm",
+                "type": "uint64"
+              },
+              {
+                "name": "semmni",
+                "type": "uint64"
+              }
+            ]
+          },
+          {
+            "name": "limits_reason",
+            "type": "string"
+          },
+          {
+            "name": "table_known",
+            "type": "bool"
+          },
+          {
+            "name": "table_reason",
+            "type": "string"
+          },
+          {
+            "name": "sets",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "semaphores",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "semaphores_saturated",
+            "type": "nullable",
+            "of": "bool",
+            "reason": "string"
+          },
+          {
+            "name": "rows",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "semid",
+                  "type": "int"
+                },
+                {
+                  "name": "key",
+                  "type": "uint32"
+                },
+                {
+                  "name": "perms",
+                  "type": "string"
+                },
+                {
+                  "name": "nsems",
+                  "type": "int"
+                },
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "gid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cuid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cgid",
+                  "type": "uint32"
+                }
+              ],
+              "excluded": [
+                "OTime",
+                "CTime"
+              ]
+            }
+          },
+          {
+            "name": "by_uid",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "sets",
+                  "type": "int"
+                },
+                {
+                  "name": "semaphores",
+                  "type": "uint64"
+                },
+                {
+                  "name": "semaphores_saturated",
+                  "type": "bool"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "msg",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "limits",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "msgmni",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "msgmax",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "msgmnb",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              }
+            ]
+          },
+          {
+            "name": "table_known",
+            "type": "bool"
+          },
+          {
+            "name": "table_reason",
+            "type": "string"
+          },
+          {
+            "name": "queues",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "queued_bytes",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "queued_bytes_saturated",
+            "type": "nullable",
+            "of": "bool",
+            "reason": "string"
+          },
+          {
+            "name": "rows",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "msqid",
+                  "type": "int"
+                },
+                {
+                  "name": "key",
+                  "type": "uint32"
+                },
+                {
+                  "name": "perms",
+                  "type": "string"
+                },
+                {
+                  "name": "cbytes",
+                  "type": "uint64"
+                },
+                {
+                  "name": "qnum",
+                  "type": "int"
+                },
+                {
+                  "name": "lspid",
+                  "type": "int"
+                },
+                {
+                  "name": "lrpid",
+                  "type": "int"
+                },
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "gid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cuid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "cgid",
+                  "type": "uint32"
+                }
+              ],
+              "excluded": [
+                "STime",
+                "RTime",
+                "CTime"
+              ]
+            }
+          },
+          {
+            "name": "by_uid",
+            "type": "array",
+            "nullable": true,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "queues",
+                  "type": "int"
+                },
+                {
+                  "name": "cbytes",
+                  "type": "uint64"
+                },
+                {
+                  "name": "cbytes_saturated",
+                  "type": "bool"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "name": "posix",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "devshm",
+            "type": "string"
+          },
+          {
+            "name": "mount",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "mountinfo_known",
+                "type": "bool"
+              },
+              {
+                "name": "reason",
+                "type": "string"
+              },
+              {
+                "name": "found",
+                "type": "bool"
+              },
+              {
+                "name": "mount_point",
+                "type": "string"
+              },
+              {
+                "name": "fstype",
+                "type": "string"
+              },
+              {
+                "name": "source",
+                "type": "string"
+              },
+              {
+                "name": "size_compare",
+                "type": "object",
+                "nullable": false,
+                "fields": [
+                  {
+                    "name": "state",
+                    "type": "enum",
+                    "allowed": [
+                      "mount-unknown",
+                      "not-tmpfs",
+                      "not-declared",
+                      "unconvertible",
+                      "stat-unknown",
+                      "equal",
+                      "differs"
+                    ]
+                  },
+                  {
+                    "name": "fstype",
+                    "type": "string"
+                  },
+                  {
+                    "name": "declared_text",
+                    "type": "string"
+                  },
+                  {
+                    "name": "declared_bytes",
+                    "type": "nullable",
+                    "of": "uint",
+                    "reason": "string"
+                  },
+                  {
+                    "name": "measured_total_bytes",
+                    "type": "nullable",
+                    "of": "uint",
+                    "reason": "string"
+                  },
+                  {
+                    "name": "measured_total_saturated",
+                    "type": "nullable",
+                    "of": "bool",
+                    "reason": "string"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "name": "capacity",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "known",
+                "type": "bool"
+              },
+              {
+                "name": "reason",
+                "type": "string"
+              },
+              {
+                "name": "block_size_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "total_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "total_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "used_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "used_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "avail_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "avail_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "inodes_used",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "inodes_free",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "inodes_total",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              }
+            ]
+          },
+          {
+            "name": "directory",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "known",
+                "type": "bool"
+              },
+              {
+                "name": "reason",
+                "type": "string"
+              },
+              {
+                "name": "files",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "symlinks",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "directories",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "other",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "bytes_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "disclosure",
+                "type": "string"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "files",
+        "type": "object",
+        "nullable": false,
+        "fields": [
+          {
+            "name": "devshm",
+            "type": "string"
+          },
+          {
+            "name": "page_size_bytes",
+            "type": "nullable",
+            "of": "uint",
+            "reason": "string"
+          },
+          {
+            "name": "pages_known",
+            "type": "bool"
+          },
+          {
+            "name": "entries_known",
+            "type": "bool"
+          },
+          {
+            "name": "entries_reason",
+            "type": "string"
+          },
+          {
+            "name": "scan_incomplete",
+            "type": "bool"
+          },
+          {
+            "name": "scan",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "processes_scanned",
+                "type": "int"
+              },
+              {
+                "name": "processes_seen",
+                "type": "int"
+              },
+              {
+                "name": "fds_examined",
+                "type": "int"
+              },
+              {
+                "name": "devshm_fd_links",
+                "type": "int"
+              },
+              {
+                "name": "devshm_mappings",
+                "type": "int"
+              },
+              {
+                "name": "gaps",
+                "type": "array",
+                "nullable": false,
+                "items": {
+                  "type": "object",
+                  "nullable": false,
+                  "fields": [
+                    {
+                      "name": "pid",
+                      "type": "int"
+                    },
+                    {
+                      "name": "stage",
+                      "type": "string"
+                    },
+                    {
+                      "name": "reason",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              {
+                "name": "vanished_churn",
+                "type": "int"
+              },
+              {
+                "name": "budget_hit",
+                "type": "string"
+              }
+            ]
+          },
+          {
+            "name": "named",
+            "type": "object",
+            "nullable": true,
+            "fields": [
+              {
+                "name": "files",
+                "type": "int"
+              },
+              {
+                "name": "bytes",
+                "type": "uint64"
+              },
+              {
+                "name": "bytes_saturated",
+                "type": "bool"
+              },
+              {
+                "name": "page_upper_bound_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "page_upper_bound_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              }
+            ]
+          },
+          {
+            "name": "unlinked",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "files",
+                "type": "int"
+              },
+              {
+                "name": "bytes",
+                "type": "uint64"
+              },
+              {
+                "name": "bytes_saturated",
+                "type": "bool"
+              },
+              {
+                "name": "page_upper_bound_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "page_upper_bound_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              }
+            ]
+          },
+          {
+            "name": "unlinked_lower_bound",
+            "type": "bool"
+          },
+          {
+            "name": "total",
+            "type": "object",
+            "nullable": true,
+            "fields": [
+              {
+                "name": "files",
+                "type": "int"
+              },
+              {
+                "name": "bytes",
+                "type": "uint64"
+              },
+              {
+                "name": "bytes_saturated",
+                "type": "bool"
+              },
+              {
+                "name": "page_upper_bound_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "page_upper_bound_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              }
+            ]
+          },
+          {
+            "name": "files",
+            "type": "array",
+            "nullable": false,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "dev",
+                  "type": "uint64"
+                },
+                {
+                  "name": "inode",
+                  "type": "uint64"
+                },
+                {
+                  "name": "named",
+                  "type": "bool"
+                },
+                {
+                  "name": "path",
+                  "type": "string"
+                },
+                {
+                  "name": "uid",
+                  "type": "nullable",
+                  "of": "uint",
+                  "reason": "string"
+                },
+                {
+                  "name": "size_bytes",
+                  "type": "nullable",
+                  "of": "uint",
+                  "reason": "string"
+                },
+                {
+                  "name": "nlink",
+                  "type": "nullable",
+                  "of": "uint",
+                  "reason": "string"
+                },
+                {
+                  "name": "hardlink",
+                  "type": "bool"
+                },
+                {
+                  "name": "page_upper_bound_bytes",
+                  "type": "nullable",
+                  "of": "uint",
+                  "reason": "string"
+                },
+                {
+                  "name": "page_upper_bound_saturated",
+                  "type": "nullable",
+                  "of": "bool",
+                  "reason": "string"
+                },
+                {
+                  "name": "instances",
+                  "type": "array",
+                  "nullable": false,
+                  "items": {
+                    "type": "object",
+                    "nullable": false,
+                    "fields": [
+                      {
+                        "name": "pid",
+                        "type": "int"
+                      },
+                      {
+                        "name": "kind",
+                        "type": "enum",
+                        "allowed": [
+                          "fd",
+                          "map"
+                        ]
+                      },
+                      {
+                        "name": "fd",
+                        "type": "nullable",
+                        "of": "uint",
+                        "reason": "string"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "holders",
+                  "type": "array",
+                  "nullable": false,
+                  "items": {
+                    "type": "int"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "name": "unknown_uid_count",
+            "type": "int"
+          },
+          {
+            "name": "unknown_size_count",
+            "type": "int"
+          },
+          {
+            "name": "by_uid",
+            "type": "array",
+            "nullable": false,
+            "items": {
+              "type": "object",
+              "nullable": false,
+              "fields": [
+                {
+                  "name": "uid",
+                  "type": "uint32"
+                },
+                {
+                  "name": "files",
+                  "type": "int"
+                },
+                {
+                  "name": "named",
+                  "type": "int"
+                },
+                {
+                  "name": "unlinked",
+                  "type": "int"
+                },
+                {
+                  "name": "bytes",
+                  "type": "uint64"
+                },
+                {
+                  "name": "bytes_saturated",
+                  "type": "bool"
+                },
+                {
+                  "name": "page_upper_bound_bytes",
+                  "type": "nullable",
+                  "of": "uint",
+                  "reason": "string"
+                },
+                {
+                  "name": "page_upper_bound_saturated",
+                  "type": "nullable",
+                  "of": "bool",
+                  "reason": "string"
+                }
+              ]
+            }
+          },
+          {
+            "name": "unaccounted",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "known",
+                "type": "bool"
+              },
+              {
+                "name": "reason",
+                "type": "string"
+              },
+              {
+                "name": "statfs_used_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "statfs_used_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "page_upper_bound_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "page_upper_bound_saturated",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "unaccounted_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              },
+              {
+                "name": "exceeds",
+                "type": "nullable",
+                "of": "bool",
+                "reason": "string"
+              },
+              {
+                "name": "exceeds_by_bytes",
+                "type": "nullable",
+                "of": "uint",
+                "reason": "string"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "want",
+        "type": "object",
+        "nullable": true,
+        "fields": [
+          {
+            "name": "bytes",
+            "type": "uint64"
+          },
+          {
+            "name": "sysv",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "state",
+                "type": "enum",
+                "allowed": [
+                  "fits",
+                  "blocked",
+                  "unknown"
+                ]
+              },
+              {
+                "name": "summary",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              },
+              {
+                "name": "reasons",
+                "type": "array",
+                "nullable": false,
+                "items": {
+                  "type": "object",
+                  "nullable": false,
+                  "fields": [
+                    {
+                      "name": "code",
+                      "type": "enum",
+                      "allowed": [
+                        "shmmax",
+                        "shmall",
+                        "shmall-saturated",
+                        "shmmni",
+                        "shm-table",
+                        "page-size",
+                        "avail",
+                        "statfs",
+                        "probe-refused"
+                      ]
+                    },
+                    {
+                      "name": "shortfall",
+                      "type": "nullable",
+                      "of": "uint",
+                      "reason": "string"
+                    },
+                    {
+                      "name": "text",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "name": "posix",
+            "type": "object",
+            "nullable": false,
+            "fields": [
+              {
+                "name": "state",
+                "type": "enum",
+                "allowed": [
+                  "fits",
+                  "blocked",
+                  "unknown"
+                ]
+              },
+              {
+                "name": "summary",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              },
+              {
+                "name": "reasons",
+                "type": "array",
+                "nullable": false,
+                "items": {
+                  "type": "object",
+                  "nullable": false,
+                  "fields": [
+                    {
+                      "name": "code",
+                      "type": "enum",
+                      "allowed": [
+                        "shmmax",
+                        "shmall",
+                        "shmall-saturated",
+                        "shmmni",
+                        "shm-table",
+                        "page-size",
+                        "avail",
+                        "statfs",
+                        "probe-refused"
+                      ]
+                    },
+                    {
+                      "name": "shortfall",
+                      "type": "nullable",
+                      "of": "uint",
+                      "reason": "string"
+                    },
+                    {
+                      "name": "text",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "name": "probe",
+            "type": "object",
+            "nullable": true,
+            "fields": [
+              {
+                "name": "sysv",
+                "type": "object",
+                "nullable": false,
+                "fields": [
+                  {
+                    "name": "evidence",
+                    "type": "enum",
+                    "allowed": [
+                      "granted",
+                      "refused",
+                      "no-evidence"
+                    ]
+                  },
+                  {
+                    "name": "verdict_before",
+                    "type": "enum",
+                    "allowed": [
+                      "fits",
+                      "blocked",
+                      "unknown"
+                    ]
+                  },
+                  {
+                    "name": "action",
+                    "type": "string"
+                  },
+                  {
+                    "name": "detail",
+                    "type": "string"
+                  },
+                  {
+                    "name": "effect",
+                    "type": "string"
+                  },
+                  {
+                    "name": "problem",
+                    "type": "string"
+                  }
+                ]
+              },
+              {
+                "name": "posix",
+                "type": "object",
+                "nullable": false,
+                "fields": [
+                  {
+                    "name": "evidence",
+                    "type": "enum",
+                    "allowed": [
+                      "granted",
+                      "refused",
+                      "no-evidence"
+                    ]
+                  },
+                  {
+                    "name": "verdict_before",
+                    "type": "enum",
+                    "allowed": [
+                      "fits",
+                      "blocked",
+                      "unknown"
+                    ]
+                  },
+                  {
+                    "name": "action",
+                    "type": "string"
+                  },
+                  {
+                    "name": "detail",
+                    "type": "string"
+                  },
+                  {
+                    "name": "effect",
+                    "type": "string"
+                  },
+                  {
+                    "name": "problem",
+                    "type": "string"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "name": "incomplete",
+        "type": "array",
+        "nullable": false,
+        "items": {
+          "type": "string"
+        }
+      }
+    ]
+  }
+}

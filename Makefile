@@ -7,7 +7,7 @@ PKG := ./cmd/$(BIN)
 # report on somebody's laptop.
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-.PHONY: all fmt fmt-check vet test race lint deps-check build build-check check clean
+.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check clean
 
 all: fmt-check vet test
 
@@ -45,6 +45,11 @@ deps-check:
 	@n=$$($(GO) list -m all | tail -n +2 | wc -l | tr -d ' '); \
 	echo "deps=$$n"; test "$$n" = "0"
 
+# The JSON contract and the Go output structs are checked against each other
+# in both directions; any drift or malformed contract exits non-zero.
+docs-check:
+	$(GO) run ./internal/jsonschema/docscheck
+
 build:
 	$(GO) build -trimpath -o bin/$(BIN) $(PKG)
 
@@ -58,7 +63,7 @@ build-check:
 		echo "ok"; \
 	done
 
-check: fmt-check vet deps-check build-check test
+check: fmt-check vet deps-check docs-check build-check test
 
 clean:
 	rm -rf bin
