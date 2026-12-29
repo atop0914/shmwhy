@@ -11,17 +11,18 @@ and what leaked.
 `/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 7 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+Status: **Day 8 of 12**. Day 3 added `-want N`; Day 4 added the file-level
 inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
-added the `environment` section; Day 7 adds the `sem` and `msg` sections
-(System V semaphores and message queues) under the same strict parsing and
-unknown-is-not-zero rules. What is printed below is what the binary does
-today.
+added the `environment` section; Day 7 added the `sem` and `msg` sections
+(System V semaphores and message queues); Day 8 adds `-json` (the whole
+report as one fixed-shape JSON document) and the docs consistency gate
+`make docs-check` that keeps the JSON contract and the Go document types in
+step. What is printed below is what the binary does today.
 
 ## Usage
 
 ```
-shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]]
+shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]] [-json]
 ```
 
 - `-proc DIR` — procfs root to read (default `/proc`)
@@ -33,6 +34,9 @@ shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]]
 - `-probe` — with `-want N` only (`-probe` alone is a usage error, exit 2):
   really attempt one allocation per ledger and report the evidence under each
   verdict line.
+- `-json` — write the report as one JSON document on stdout instead of the
+  text report. `null` means "not measured", `0` and `[]` mean "measured and
+  empty". Diagnostics stay on stderr and the exit status is unchanged.
 
 Exit status without `-want`: `0` complete, `2` usage error, `3` something
 could not be read.
@@ -395,6 +399,192 @@ What is read and how it behaves:
   `sem` and `msg` are never added to the shm ledger or the POSIX file ledger,
   and shm segment counts never appear in them.
 
+## The JSON document (`-json`)
+
+`-json` swaps the text report for one JSON document on stdout. It is built
+from the same report values the text renderer prints — no verdict, count or
+comparison is recomputed — so the two outputs always agree, and the exit
+status is unchanged:
+
+- `0` complete (with `-want N`: both ledgers fit)
+- `1` with `-want N`: a ledger is certainly blocked
+- `2` usage error (including `-probe` without `-want`); stdout stays empty
+- `3` something could not be read, a probe could not be cleaned up, or a
+  ledger verdict is unknown
+
+Diagnostics (including usage errors) go to stderr, never into the JSON on
+stdout. Without `-json` the text report is byte-for-byte what Day 7 printed.
+
+### Three states: null is not zero, `[]` is not null
+
+| what happened | JSON |
+| --- | --- |
+| a count or boolean that could not be measured | `{"value": null, "reason": "..."}` |
+| a count or boolean measured as zero/false | `{"value": 0, "reason": ""}` / `{"value": false, "reason": ""}` |
+| a list that could not be measured | `null`, with the reason in its named sibling field (`ledger.table_reason`, `maps.list_reason`, `sem.table_reason`, `files.entries_reason`, ...) |
+| a list measured and empty | `[]` |
+| a nullable object not requested or unknown | `null` (`want` without `-want`, `want.probe` without `-probe`, `ledger.totals` when the table is unknown, `files.named`/`files.total` when the listing is unknown) |
+
+Scalars that can be unknown are always the two-key wrapper
+`{"value": <v|null>, "reason": "<text>"}`: `reason` is non-empty exactly when
+`value` is `null`, and an unknown value with an empty reason is replaced by
+`"reason not recorded"` so a `null` can never appear without a reason. A
+measured zero is `{"value": 0, "reason": ""}`, which is a different document
+from an unknown. `incomplete` is always an array (`[]` when complete).
+Nullable lists include `ledger.rows`, `ledger.by_uid`, `ledger.rows[].holders`
+(`null` when not attributed, `[]` when attributed with no holder seen),
+`maps.private_holders`, `maps.removed_key_mappings`, `sem.rows`,
+`sem.by_uid`, `msg.rows` and `msg.by_uid`; lists that are never null include
+`incomplete`, `maps.removed_key_mappings[].pids`, `files.files`,
+`files.files[].instances`, `files.files[].holders`, `files.scan.gaps`,
+`files.by_uid` and `want.*.reasons`. Enumerated states use the very words the
+text report prints (`attached`, `unattached`, `marked-for-deletion`, `fits`,
+`blocked`, `unknown`, `granted`, `refused`, `no-evidence`, ...).
+
+For example, with every sysctl unreadable (`-json -sys /nonexistent`) the
+document starts like this (shown only through `limits`) and exits 3 — `-json`
+does not hide incompleteness:
+
+```json
+{
+  "schema_version": 1,
+  "limits": {
+    "shmmax_bytes": {
+      "value": null,
+      "reason": "open /nonexistent/kernel/shmmax: no such file or directory"
+    },
+    "shmall_pages": {
+      "value": null,
+      "reason": "open /nonexistent/kernel/shmall: no such file or directory"
+    },
+    "shmall_bytes": {
+      "value": null,
+      "reason": "open /nonexistent/kernel/shmall: no such file or directory"
+    },
+    "shmall_bytes_saturated": {
+      "value": null,
+      "reason": "open /nonexistent/kernel/shmall: no such file or directory"
+    },
+    "shmmni_segments": {
+      "value": null,
+      "reason": "open /nonexistent/kernel/shmmni: no such file or directory"
+    },
+    "page_size_bytes": {
+      "value": 4096,
+      "reason": ""
+    }
+  }
+}
+```
+
+### Fixed shape and stable bytes
+
+The top-level object always has the same keys in this order: `schema_version`,
+`limits`, `environment`, `ledger`, `maps`, `sem`, `msg`, `posix`, `files`,
+`want`, `incomplete`. Field names and order are the struct order in
+`internal/reportjson`; output is two-space indented with a single trailing
+newline, HTML escaping is off (`/dev/shm<a&b>` stays literal), there is no
+`omitempty`, and `schema_version` is `1`. Volatile kernel timestamps
+(`atime`, `dtime`, `ctime` of segments, `otime`/`ctime` of semaphore sets,
+`stime`/`rtime`/`ctime` of message queues) are parsed for validation but
+excluded with `json:"-"`, so the same measurement encodes to the same bytes.
+The top of a real `-json` run (remaining sections elided):
+
+```json
+{
+  "schema_version": 1,
+  "limits": {
+    "shmmax_bytes": {
+      "value": 18446744073692774399,
+      "reason": ""
+    },
+    "shmall_pages": {
+      "value": 18446744073692774399,
+      "reason": ""
+    },
+    "shmall_bytes": {
+      "value": 18446744073709551615,
+      "reason": ""
+    },
+    "shmall_bytes_saturated": {
+      "value": true,
+      "reason": ""
+    },
+    "shmmni_segments": {
+      "value": 4096,
+      "reason": ""
+    },
+    "page_size_bytes": {
+      "value": 4096,
+      "reason": ""
+    }
+  },
+  "environment": {
+    "ipc_namespace": {
+      "state": "same-as-pid-one",
+      "self": "ipc:[4026532646]",
+      "pid1": "ipc:[4026532646]",
+      "reason": ""
+    },
+    "devshm": {
+      "path": "/dev/shm",
+      "state": "found",
+      "fstype": "tmpfs",
+      "reason": ""
+    },
+    "user_namespace": {
+      "state": "trivial",
+      "detail": ""
+    }
+  },
+  "ledger": {
+    "table_known": true,
+    "table_reason": "",
+    "totals": {
+      "segments": 0,
+      "attached": 0,
+      "marked_for_deletion": 0,
+      "unattached": 0,
+      "impossible": 0,
+      "bytes": 0,
+      "attached_bytes": 0
+    },
+    "rows": [],
+    "by_uid": []
+  }
+}
+```
+
+The excerpt above stops after the first sections; a real run is one complete
+JSON object containing every section in the fixed order above and ending in
+`}\n`.
+
+### The contract and `make docs-check`
+
+`internal/jsonschema/contract.json` is the machine-readable contract of the
+document: `schema_version` plus a tree whose every node declares `type`
+(`int`, `uint64`, `uint32`, `string`, `bool`, `enum`, `nullable`, `object`,
+`array`), `nullable` explicitly for every object and array, `allowed` for
+every enum, `of` and `reason: "string"` for nullable wrappers, `fields` and
+optional `excluded` for objects, and `items` for arrays. Field order in the
+contract must match the struct order, and every `json:"-"` field on a
+contracted struct must be named in that object's `excluded` array.
+
+The contract lives in the same package directory as the code that embeds it
+(`//go:embed` cannot reach outside its package). `make docs-check` runs
+`go run ./internal/jsonschema/docscheck`, which reflects over
+`reportjson.Document` and compares the two in both directions: a Go field
+missing from the contract, a contract field missing from Go, a type or
+nullability mismatch, an enum value present in only one set, a missing
+`reason` companion, an unknown node key or node type, a duplicate JSON key or
+field name, a wrong field order, an undeclared or bogus `excluded` field —
+each fails with a non-zero exit status. The gate fails closed: an empty,
+malformed, truncated or partially updated contract fails; nothing is skipped.
+`docs-check` is part of `make check`, and the checked-in contract is also
+verified by unit tests. Change the document and the contract in the same
+commit (update `internal/reportjson`, update
+`internal/jsonschema/contract.json`, run `make docs-check`).
+
 ## What it can and cannot say
 
 - **Three limits, never merged.** `SHMMAX` caps one segment in bytes, `SHMALL`
@@ -460,15 +650,29 @@ What is read and how it behaves:
   its reason, never zero, and makes the exit status 3. The omitted `sem` and
   `msg` columns (`otime`, `ctime`, `lspid`, `lrpid`, `stime`, `rtime`) are
   still parsed and validated.
+- **`-json` never folds unknown into zero.** The JSON document carries the
+  same three states as the text report: `null` inside a wrapper (with a
+  non-empty `reason`) or a plain `null` for an unmeasured list/object,
+  `{"value": 0, "reason": ""}` for a measured zero, and `[]` for a measured
+  empty list. It is encoded from the same report values the text renderer
+  prints, keeps a fixed field order, two-space indentation and no volatile
+  timestamps, and leaves the exit status unchanged. The contract in
+  `internal/jsonschema/contract.json` is checked against the Go document in
+  both directions by `make docs-check` (fail closed, wired into `make
+  check`); any drift fails the build.
 
 ## Development
 
 Zero third-party dependencies. All checks run in `golang:1.25`:
 
 ```
-make fmt-check vet deps-check build-check test
+make fmt-check vet deps-check docs-check build-check test
 golangci-lint run ./...
 ```
+
+`make docs-check` compares `internal/jsonschema/contract.json` with
+`reportjson.Document` and exits non-zero on any drift; it is part of
+`make check`.
 
 Runtime: Linux only. On other systems the binary compiles and exits 3 with an
 explicit message instead of printing an empty ledger.
