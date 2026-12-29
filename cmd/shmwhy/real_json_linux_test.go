@@ -354,7 +354,7 @@ func checkSections(t *testing.T, m map[string]any) {
 	jwrap(t, mapsSec, "malformed_names")
 	if listReason, _ := mapsSec["list_reason"].(string); listReason != "" {
 		jnull(t, mapsSec, "private_holders")
-		if got, _ := mapsSec["removed_key_mappings"]; got != nil {
+		if got := mapsSec["removed_key_mappings"]; got != nil {
 			t.Errorf("maps.removed_key_mappings = %v while list_reason = %q, want null", got, listReason)
 		}
 	} else {

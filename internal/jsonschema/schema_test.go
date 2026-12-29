@@ -506,6 +506,10 @@ type smallHidden struct {
 	hidden int
 }
 
+// The unexported field exists so the test can prove the gate ignores it;
+// reference it once so the linter does not call it dead.
+var _ = smallHidden{hidden: 0}
+
 type smallEmbedBase struct {
 	A int `json:"a"`
 }
