@@ -109,18 +109,10 @@ func BuildUIDView(in Input, uid uint32) UIDView {
 
 	// The problems under the slice are copied in the same order the
 	// Document.incomplete list uses, so the two reports never disagree.
-	for _, p := range in.Ledger.Problems {
-		v.Incomplete = append(v.Incomplete, p)
-	}
-	for _, p := range in.SemMsg.Problems {
-		v.Incomplete = append(v.Incomplete, p)
-	}
-	for _, p := range in.Posix.Problems {
-		v.Incomplete = append(v.Incomplete, p)
-	}
-	for _, p := range in.Files.Problems {
-		v.Incomplete = append(v.Incomplete, p)
-	}
+	v.Incomplete = append(v.Incomplete, in.Ledger.Problems...)
+	v.Incomplete = append(v.Incomplete, in.SemMsg.Problems...)
+	v.Incomplete = append(v.Incomplete, in.Posix.Problems...)
+	v.Incomplete = append(v.Incomplete, in.Files.Problems...)
 
 	// Unknowns the slice itself introduces are appended after them, each
 	// naming the uid so one line explains another.
