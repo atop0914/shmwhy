@@ -30,6 +30,7 @@ import (
 )
 
 const usageText = `usage: shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]] [-json]
+       shmwhy [-proc DIR] [-sys DIR] [-ndjson [-devshm DIR]... [-want N]... [-uid U]...]
 
 Reports the System V shared-memory ledger of this IPC namespace (the three
 limits, every segment in <proc>/sysvipc/shm, and which processes
@@ -51,10 +52,11 @@ status.
 
   -proc DIR    procfs root to read (default /proc)
   -sys DIR     sysctl root to read (default /proc/sys)
-  -devshm DIR  POSIX shared-memory directory to measure (default /dev/shm)
+  -devshm DIR  POSIX shared-memory directory to measure (default /dev/shm;
+               repeatable with -ndjson, each target gets its own line)
   -want N      judge whether a new N-byte System V segment and a new N-byte
                /dev/shm file would fit, each ledger separately (N is a
-               positive decimal byte count)
+               positive decimal byte count; repeatable with -ndjson)
   -probe       with -want N only: really try one allocation per ledger (a
                System V segment removed at once; one page written to <devshm>
                and unlinked). granted / refused / no-evidence are kept apart
@@ -62,6 +64,17 @@ status.
   -json        write the report as one JSON document on stdout: null means
                not measured, 0 and [] mean measured and empty; diagnostics
                stay on stderr and the exit status is unchanged
+  -ndjson      write one compact JSON object per line on stdout (NDJSON):
+               one full document per (-devshm target, -want N) pair, or one
+               per-uid slice per (-devshm target, -uid) pair when -uid is
+               given. Every line is self-contained, the exit status is the
+               most severe status of any line (3 > 1 > 0), and diagnostics
+               stay on stderr. -json and -ndjson cannot be combined
+  -uid U       with -ndjson only: report only what uid U owns (System V
+               segments and files in each measured directory) as a UIDView
+               line. It is a slice, not a budget: System V limits are per IPC
+               namespace, so there is no fits/blocked verdict and -uid cannot
+               be combined with -want or -probe
 
 exit status: 0 complete (with -want: every ledger fits), 1 with -want: a
 ledger is certainly blocked, 2 usage error (including -probe without -want),
@@ -78,11 +91,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fsn.SetOutput(stderr)
 	proc := fsn.String("proc", "/proc", "procfs root to read")
 	sys := fsn.String("sys", "/proc/sys", "sysctl root to read")
-	devshm := fsn.String("devshm", "/dev/shm", "POSIX shared-memory directory to measure")
-	var wantOpt wantFlag
-	fsn.Var(&wantOpt, "want", "bytes a new System V segment or a new /dev/shm file would need (positive decimal)")
+	var devshmOpts devshmList
+	fsn.Var(&devshmOpts, "devshm", "POSIX shared-memory directory to measure (default /dev/shm; repeatable with -ndjson)")
+	var wantOpts wantList
+	fsn.Var(&wantOpts, "want", "bytes a new System V segment or a new /dev/shm file would need (positive decimal; repeatable with -ndjson)")
+	var uidOpts uidList
+	fsn.Var(&uidOpts, "uid", "with -ndjson only: report the per-uid slice for this uid (plain decimal uint32; repeatable)")
 	probeOpt := fsn.Bool("probe", false, "with -want N: really try one allocation per ledger (a refusal can only make a verdict more conservative)")
 	jsonOpt := fsn.Bool("json", false, "write the report as one JSON document on stdout (exit status unchanged)")
+	ndjsonOpt := fsn.Bool("ndjson", false, "write one compact JSON object per line on stdout (NDJSON)")
 	fsn.Usage = func() { _, _ = io.WriteString(stderr, usageText) }
 	if err := fsn.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -94,8 +111,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: unexpected argument %q (shmwhy takes no positional arguments)\n", fsn.Arg(0))
 		return 2
 	}
-	if *probeOpt && !wantOpt.set {
-		_, _ = io.WriteString(stderr, "shmwhy: -probe requires -want N (it is evidence for a verdict, not a standalone mode)\n")
+	// Every usage error is decided before a single byte is written, so a
+	// rejected command line always leaves stdout empty.
+	if msg := optionConflict(*jsonOpt, *ndjsonOpt, *probeOpt, wantOpts.vals, devshmOpts.vals, uidOpts.vals); msg != "" {
+		_, _ = fmt.Fprintf(stderr, "shmwhy: %s\n", msg)
 		return 2
 	}
 	if runtime.GOOS != "linux" {
@@ -112,25 +131,46 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	table, tableErr := reader.ShmTable()
 	rep := ledger.Build(lim, table, tableErr, scanMaps(reader))
-	devshmDir := filepath.Clean(*devshm)
-	pos, files := measureLedgers(reader, devshmDir)
-	// The environment is a description, not a verdict: an unreadable
-	// namespace link or uid_map prints an unknown line and never moves the
-	// exit status below.
-	envRep := measureEnvironment(reader, devshmDir, pos)
 	// The sem and msg families use the same strict rules but are their own
 	// sections: they never enter the shm ledger or a -want verdict.
 	smRep := measureSemMsg(reader)
+	// The IPC namespace and user namespace readings do not depend on the
+	// measured directory: they are taken once and repeated on every line.
+	links := readEnvLinks(reader)
+	dirs := devshmOpts.vals
+	if len(dirs) == 0 {
+		dirs = []string{"/dev/shm"}
+	}
+	targets := make([]measuredTarget, 0, len(dirs))
+	for _, d := range dirs {
+		dir := filepath.Clean(d)
+		pos, files := measureLedgers(reader, dir)
+		// The environment is a description, not a verdict: an unreadable
+		// namespace link or uid_map prints an unknown line and never moves
+		// the exit status. Its devshm line describes this target's own
+		// directory.
+		targets = append(targets, measuredTarget{
+			devshm: dir,
+			pos:    pos,
+			files:  files,
+			env:    buildEnvironment(links, dir, pos),
+		})
+	}
 
+	if *ndjsonOpt {
+		return runNDJSON(stdout, stderr, reader, rep, smRep, targets, wantOpts.vals, uidOpts.vals, *probeOpt)
+	}
+
+	t := targets[0]
 	var wres *want.Result
 	var pres *probe.Result
-	if wantOpt.set {
-		r := want.Judge(wantOpt.n, rep, pos)
+	if len(wantOpts.vals) == 1 {
+		r := want.Judge(wantOpts.vals[0], rep, t.pos)
 		wres = &r
 		if *probeOpt {
 			// Each probe touches only its own ledger; the OS layer reports
 			// raw attempts and internal/probe applies the one-way rule.
-			applied := probe.Apply(r, procfs.ProbeSysV(reader, wantOpt.n), procfs.ProbePosix(devshmDir))
+			applied := probe.Apply(r, procfs.ProbeSysV(reader, wantOpts.vals[0]), procfs.ProbePosix(t.devshm))
 			pres = &applied
 			wres = &pres.After
 		}
@@ -142,31 +182,168 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// renderer prints; diagnostics go to stderr, stdout carries only JSON.
 		doc := reportjson.Build(reportjson.Input{
 			Ledger: rep,
-			Posix:  pos,
-			Files:  files,
-			Env:    envRep,
+			Posix:  t.pos,
+			Files:  t.files,
+			Env:    t.env,
 			SemMsg: smRep,
 			Want:   wres,
 			Probe:  pres,
 		})
 		writeErr = reportjson.Encode(stdout, doc)
 	} else {
-		writeErr = render(stdout, rep, pos, files, envRep, smRep, wres, pres)
+		writeErr = render(stdout, rep, t.pos, t.files, t.env, smRep, wres, pres)
 	}
 	if writeErr != nil {
 		_, _ = fmt.Fprintf(stderr, "shmwhy: write report: %v\n", writeErr)
 		return 3
 	}
+	return documentExitCode(rep, t.pos, t.files, smRep, wres, pres)
+}
+
+// measuredTarget is one measured directory: the POSIX ledger, the file
+// ledger and the environment statement that names that directory. The
+// System V side does not depend on a directory and is measured once.
+type measuredTarget struct {
+	devshm string
+	pos    posixshm.Report
+	files  shmfiles.Report
+	env    env.Report
+}
+
+// optionConflict names the first usage error among the selectors, or ""
+// when the command line is acceptable. The rules exist so a request that
+// would be ambiguous or would fabricate an answer is rejected before any
+// measurement:
+//   - -json and -ndjson are two different outputs of stdout;
+//   - -probe is evidence for exactly one -want verdict;
+//   - -devshm, -want and -uid repeat only in NDJSON line mode (each becomes
+//     a line);
+//   - -uid is a slice, and System V limits are namespace-wide, so it never
+//     combines with -want or -probe.
+func optionConflict(jsonOpt, ndjson, probe bool, wants []uint64, devshms []string, uids []uint32) string {
+	switch {
+	case jsonOpt && ndjson:
+		return "-json and -ndjson cannot be combined: stdout carries one document or NDJSON lines, not both"
+	case probe && len(wants) == 0:
+		return "-probe requires -want N (it is evidence for a verdict, not a standalone mode)"
+	case !ndjson && len(wants) > 1:
+		return "-want may be repeated only with -ndjson"
+	case !ndjson && len(devshms) > 1:
+		return "-devshm may be repeated only with -ndjson"
+	case !ndjson && len(uids) > 0:
+		return "-uid requires -ndjson (a uid slice is written as NDJSON lines)"
+	case len(uids) > 0 && len(wants) > 0:
+		return "-uid cannot be combined with -want: System V limits are per IPC namespace, not per uid, so a uid view never carries a fits/blocked verdict"
+	case len(uids) > 0 && probe:
+		return "-uid cannot be combined with -probe (a uid view never carries a verdict)"
+	case probe && len(wants) > 1:
+		return "-probe accepts exactly one -want target"
+	}
+	return ""
+}
+
+// runNDJSON writes the NDJSON lines: one full Document per (-devshm, -want)
+// pair, or one UIDView per (-devshm, -uid) pair. Targets are outer and
+// selectors inner, in command-line order with duplicates kept, so the same
+// input always produces the same bytes in the same order. The returned exit
+// status is the most severe line status (3 > 1 > 0); a write failure is
+// diagnosed on stderr and returns 3 rather than claiming success.
+func runNDJSON(w, errW io.Writer, reader procfs.Reader, rep ledger.Report, sm semmsg.Report, targets []measuredTarget, wants []uint64, uids []uint32, probeOpt bool) int {
 	code := 0
-	if !rep.Complete() || !pos.Complete() || !files.Complete() || !smRep.Complete() {
+	write := func(v any, lineCode int) bool {
+		if err := reportjson.EncodeLine(w, v); err != nil {
+			_, _ = fmt.Fprintf(errW, "shmwhy: write report: %v\n", err)
+			return false
+		}
+		if lineCode > code {
+			code = lineCode
+		}
+		return true
+	}
+
+	if len(uids) > 0 {
+		for _, t := range targets {
+			for _, uid := range uids {
+				view := reportjson.BuildUIDView(reportjson.Input{
+					Ledger: rep,
+					Posix:  t.pos,
+					Files:  t.files,
+					Env:    t.env,
+					SemMsg: sm,
+				}, uid)
+				if !write(view, view.Status) {
+					return 3
+				}
+			}
+		}
+		return code
+	}
+
+	// The System V probe allocates in the one shared IPC namespace, so it
+	// runs once for the single allowed -want; the POSIX probe runs once per
+	// measured directory, each in its own target.
+	hasWant := len(wants) > 0
+	var sysvAttempt procfs.ProbeAttempt
+	if probeOpt {
+		sysvAttempt = procfs.ProbeSysV(reader, wants[0])
+	}
+	for _, t := range targets {
+		if !hasWant {
+			// No -want: one line per devshm target with want null.
+			doc := reportjson.Build(reportjson.Input{
+				Ledger: rep,
+				Posix:  t.pos,
+				Files:  t.files,
+				Env:    t.env,
+				SemMsg: sm,
+			})
+			if !write(doc, documentExitCode(rep, t.pos, t.files, sm, nil, nil)) {
+				return 3
+			}
+			continue
+		}
+		var posixAttempt procfs.ProbeAttempt
+		if probeOpt {
+			posixAttempt = procfs.ProbePosix(t.devshm)
+		}
+		for _, n := range wants {
+			r := want.Judge(n, rep, t.pos)
+			wres := &r
+			var pres *probe.Result
+			if probeOpt {
+				applied := probe.Apply(r, sysvAttempt, posixAttempt)
+				pres = &applied
+				wres = &pres.After
+			}
+			doc := reportjson.Build(reportjson.Input{
+				Ledger: rep,
+				Posix:  t.pos,
+				Files:  t.files,
+				Env:    t.env,
+				SemMsg: sm,
+				Want:   wres,
+				Probe:  pres,
+			})
+			if !write(doc, documentExitCode(rep, t.pos, t.files, sm, wres, pres)) {
+				return 3
+			}
+		}
+	}
+	return code
+}
+
+// documentExitCode is the exit status of one document (the whole run in
+// single-target mode, one line in NDJSON mode). Codes 0 < 1 < 3 are in
+// severity order: something that could not be read outranks a certain block.
+func documentExitCode(rep ledger.Report, pos posixshm.Report, files shmfiles.Report, sm semmsg.Report, wres *want.Result, pres *probe.Result) int {
+	code := 0
+	if !rep.Complete() || !pos.Complete() || !files.Complete() || !sm.Complete() {
 		code = 3
 	}
 	if pres != nil && pres.HasProblem() {
 		code = 3
 	}
 	if wres != nil {
-		// Exit codes 0 < 1 < 3 are already in severity order: a report or
-		// verdict that could not be read outranks a certain block.
 		if c := wres.ExitCode(); c > code {
 			code = c
 		}
@@ -174,23 +351,68 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
-// wantFlag is the -want option. A flag.Value keeps an absent flag
+// wantList collects -want N. A flag.Value keeps an absent flag
 // distinguishable from "-want=" (an empty value), which is a usage error
 // rather than a request that is silently ignored.
-type wantFlag struct {
-	set bool
-	n   uint64
+type wantList struct {
+	vals []uint64
 }
 
-func (w *wantFlag) String() string { return "" }
+func (w *wantList) String() string { return "" }
 
-func (w *wantFlag) Set(s string) error {
+func (w *wantList) Set(s string) error {
 	n, err := parseWantBytes(s)
 	if err != nil {
 		return err
 	}
-	w.set, w.n = true, n
+	w.vals = append(w.vals, n)
 	return nil
+}
+
+// devshmList collects -devshm DIR in command-line order, duplicates kept.
+type devshmList struct {
+	vals []string
+}
+
+func (d *devshmList) String() string { return "" }
+
+func (d *devshmList) Set(s string) error {
+	d.vals = append(d.vals, s)
+	return nil
+}
+
+// uidList collects -uid U in command-line order, duplicates kept.
+type uidList struct {
+	vals []uint32
+}
+
+func (u *uidList) String() string { return "" }
+
+func (u *uidList) Set(s string) error {
+	n, err := parseUID(s)
+	if err != nil {
+		return err
+	}
+	u.vals = append(u.vals, n)
+	return nil
+}
+
+// parseUID accepts only a plain decimal uint32: no sign, no hex, no
+// whitespace, nothing above 4294967295 and no empty value.
+func parseUID(s string) (uint32, error) {
+	if s == "" {
+		return 0, errors.New("uid must be a plain decimal uint32, got an empty value")
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, fmt.Errorf("%q is not a plain decimal uid", s)
+		}
+	}
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil {
+		return 0, fmt.Errorf("%q does not fit in 32 bits", s)
+	}
+	return uint32(n), nil
 }
 
 // parseWantBytes accepts only a plain positive decimal byte count: no sign,
@@ -238,26 +460,41 @@ func measureLedgers(r procfs.Reader, devshm string) (posixshm.Report, shmfiles.R
 	return pos, files
 }
 
-// measureEnvironment collects the three environment statements: this
-// process's IPC namespace link compared with pid 1's, the /dev/shm mount
-// facts the POSIX ledger already read, and the user namespace's uid_map.
-// Each reading keeps its own error; a failure becomes an unknown line with
-// a reason and never makes the report incomplete or changes the exit status.
-func measureEnvironment(r procfs.Reader, devshm string, pos posixshm.Report) env.Report {
-	selfLink, selfErr := procfs.ReadNSLink(filepath.Join(r.Proc, "self", "ns", "ipc"))
-	pid1Link, pid1Err := procfs.ReadNSLink(filepath.Join(r.Proc, "1", "ns", "ipc"))
-	uidMap, uidErr := r.UIDMap()
+// envLinks holds the readings that do not depend on the measured directory:
+// this process's IPC namespace link, pid 1's, and the user namespace's
+// uid_map. Each failure is kept as its own error so one unreadable link
+// never turns another into a claim.
+type envLinks struct {
+	selfLink, pid1Link          procfs.NSLink
+	uidMap                      []byte
+	selfErr, pid1Err, uidMapErr error
+}
+
+func readEnvLinks(r procfs.Reader) envLinks {
+	var l envLinks
+	l.selfLink, l.selfErr = procfs.ReadNSLink(filepath.Join(r.Proc, "self", "ns", "ipc"))
+	l.pid1Link, l.pid1Err = procfs.ReadNSLink(filepath.Join(r.Proc, "1", "ns", "ipc"))
+	l.uidMap, l.uidMapErr = r.UIDMap()
+	return l
+}
+
+// buildEnvironment collects the three environment statements for one
+// measured directory: the IPC namespace links read once, the mount facts
+// that directory's POSIX ledger already read, and the uid_map. A failure
+// becomes an unknown line with a reason and never makes the report
+// incomplete or changes the exit status.
+func buildEnvironment(l envLinks, devshm string, pos posixshm.Report) env.Report {
 	return env.Build(env.Input{
 		DevShm:    devshm,
 		Mount:     pos.Mount,
 		MountErr:  pos.MountErr,
 		Compare:   pos.Compare,
-		SelfLink:  selfLink,
-		SelfErr:   selfErr,
-		PID1Link:  pid1Link,
-		PID1Err:   pid1Err,
-		UIDMap:    uidMap,
-		UIDMapErr: uidErr,
+		SelfLink:  l.selfLink,
+		SelfErr:   l.selfErr,
+		PID1Link:  l.pid1Link,
+		PID1Err:   l.pid1Err,
+		UIDMap:    l.uidMap,
+		UIDMapErr: l.uidMapErr,
 	})
 }
 
