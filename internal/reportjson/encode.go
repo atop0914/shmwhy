@@ -15,3 +15,13 @@ func Encode(w io.Writer, doc Document) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(doc)
 }
+
+// EncodeLine writes v as one compact JSON line: no indentation, HTML
+// escaping off, terminated by a single newline. It is the NDJSON line
+// encoder: a newline inside a string is escaped by encoding/json, so one
+// Encode call always produces exactly one line that can be decoded alone.
+func EncodeLine(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}

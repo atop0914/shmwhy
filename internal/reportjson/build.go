@@ -189,32 +189,7 @@ func ledgerSection(r ledger.Report) LedgerSection {
 	}
 	sec.Rows = make([]SegmentRow, 0, len(r.Rows))
 	for _, row := range r.Rows {
-		s := row.Segment
-		jr := SegmentRow{
-			ShmID:      s.ShmID,
-			Key:        s.Key,
-			SizeBytes:  s.Size,
-			NAttch:     s.NAttch,
-			Perms:      fmt.Sprintf("%04o", s.Mode),
-			State:      SegmentState(row.State()),
-			Dest:       s.Dest(),
-			Locked:     s.Locked(),
-			UID:        s.UID,
-			GID:        s.GID,
-			CUID:       s.CUID,
-			CGID:       s.CGID,
-			CPID:       s.CPID,
-			LPID:       s.LPID,
-			Attributed: row.Attributed,
-			Note:       row.Note,
-			ATime:      s.ATime,
-			DTime:      s.DTime,
-			CTime:      s.CTime,
-		}
-		if row.Attributed {
-			jr.Holders = copyInts(row.Holders)
-		}
-		sec.Rows = append(sec.Rows, jr)
+		sec.Rows = append(sec.Rows, segmentRowJSON(row))
 	}
 	sec.ByUID = make([]LedgerUIDRow, 0, len(r.ByUID))
 	for _, u := range r.ByUID {
@@ -227,6 +202,38 @@ func ledgerSection(r ledger.Report) LedgerSection {
 		})
 	}
 	return sec
+}
+
+// segmentRowJSON maps one ledger row onto its fixed JSON shape. Both the
+// full document and the per-uid slice use it, so a row can never be spelled
+// two different ways in the two outputs.
+func segmentRowJSON(row ledger.SegmentRow) SegmentRow {
+	s := row.Segment
+	jr := SegmentRow{
+		ShmID:      s.ShmID,
+		Key:        s.Key,
+		SizeBytes:  s.Size,
+		NAttch:     s.NAttch,
+		Perms:      fmt.Sprintf("%04o", s.Mode),
+		State:      SegmentState(row.State()),
+		Dest:       s.Dest(),
+		Locked:     s.Locked(),
+		UID:        s.UID,
+		GID:        s.GID,
+		CUID:       s.CUID,
+		CGID:       s.CGID,
+		CPID:       s.CPID,
+		LPID:       s.LPID,
+		Attributed: row.Attributed,
+		Note:       row.Note,
+		ATime:      s.ATime,
+		DTime:      s.DTime,
+		CTime:      s.CTime,
+	}
+	if row.Attributed {
+		jr.Holders = copyInts(row.Holders)
+	}
+	return jr
 }
 
 func mapsSection(m ledger.MapSummary) MapsSection {
