@@ -32,8 +32,15 @@ import (
 //go:embed contract.json
 var contractFile []byte
 
+//go:embed uidview_contract.json
+var uidviewContractFile []byte
+
 // Embedded returns a copy of the contract file bytes embedded at build time.
 func Embedded() []byte { return append([]byte(nil), contractFile...) }
+
+// UIDViewEmbedded returns a copy of the uidview contract file bytes embedded
+// at build time.
+func UIDViewEmbedded() []byte { return append([]byte(nil), uidviewContractFile...) }
 
 // Check parses the contract bytes strictly and verifies that they describe
 // exactly the JSON shape of reportjson.Document. Any bad input is an error.
@@ -43,6 +50,17 @@ func Check(data []byte) error {
 
 // CheckEmbedded verifies the embedded contract.json against the Go document.
 func CheckEmbedded() error { return Check(contractFile) }
+
+// CheckUIDView parses the uidview contract bytes strictly and verifies that
+// they describe exactly the JSON shape of reportjson.UIDView. Any bad input
+// is an error: the gate never skips and never passes on a partial contract.
+func CheckUIDView(data []byte) error {
+	return checkType(data, reflect.TypeOf(reportjson.UIDView{}))
+}
+
+// CheckUIDViewEmbedded verifies the embedded uidview_contract.json against
+// reportjson.UIDView.
+func CheckUIDViewEmbedded() error { return CheckUIDView(uidviewContractFile) }
 
 func checkType(data []byte, root reflect.Type) error {
 	c, err := parseContract(data)
