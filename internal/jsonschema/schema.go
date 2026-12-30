@@ -35,12 +35,18 @@ var contractFile []byte
 //go:embed uidview_contract.json
 var uidviewContractFile []byte
 
+// uidviewContract is the contract bytes the uidview gate really checks. It
+// is a variable rather than the embedded slice itself so a test can prove
+// that the gate fails on a broken contract (a wrapper that returned nil
+// would otherwise pass every test untouched).
+var uidviewContract = uidviewContractFile
+
 // Embedded returns a copy of the contract file bytes embedded at build time.
 func Embedded() []byte { return append([]byte(nil), contractFile...) }
 
 // UIDViewEmbedded returns a copy of the uidview contract file bytes embedded
 // at build time.
-func UIDViewEmbedded() []byte { return append([]byte(nil), uidviewContractFile...) }
+func UIDViewEmbedded() []byte { return append([]byte(nil), uidviewContract...) }
 
 // Check parses the contract bytes strictly and verifies that they describe
 // exactly the JSON shape of reportjson.Document. Any bad input is an error.
@@ -60,7 +66,7 @@ func CheckUIDView(data []byte) error {
 
 // CheckUIDViewEmbedded verifies the embedded uidview_contract.json against
 // reportjson.UIDView.
-func CheckUIDViewEmbedded() error { return CheckUIDView(uidviewContractFile) }
+func CheckUIDViewEmbedded() error { return CheckUIDView(uidviewContract) }
 
 func checkType(data []byte, root reflect.Type) error {
 	c, err := parseContract(data)

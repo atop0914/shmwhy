@@ -64,6 +64,35 @@ func TestCheckUIDViewEmbeddedPasses(t *testing.T) {
 	}
 }
 
+// TestCheckUIDViewEmbeddedRejectsBrokenContract pins the gate wrapper itself:
+// the bytes CheckUIDViewEmbedded checks are swapped for a broken contract and
+// the wrapper must return an error. Without this a wrapper that returned nil
+// (or checked nothing) would pass every other test in this file.
+func TestCheckUIDViewEmbeddedRejectsBrokenContract(t *testing.T) {
+	saved := uidviewContract
+	t.Cleanup(func() { uidviewContract = saved })
+
+	broken := []byte(`{"schema_version":1,"root":{"type":"object","nullable":false,"fields":[{"name":"only","type":"int"}]}}`)
+	uidviewContract = broken
+	err := CheckUIDViewEmbedded()
+	if err == nil {
+		t.Fatal("CheckUIDViewEmbedded accepted a broken contract; the docs gate would pass on drift")
+	}
+	if !strings.Contains(err.Error(), "status") && !strings.Contains(err.Error(), "UIDView") {
+		t.Errorf("error %q does not say which field or type drifted", err.Error())
+	}
+
+	uidviewContract = []byte("")
+	if err := CheckUIDViewEmbedded(); err == nil {
+		t.Error("CheckUIDViewEmbedded accepted an empty contract")
+	}
+
+	uidviewContract = saved
+	if err := CheckUIDViewEmbedded(); err != nil {
+		t.Errorf("restoring the embedded contract did not restore a passing gate: %v", err)
+	}
+}
+
 func TestUIDViewEmbeddedReturnsACopy(t *testing.T) {
 	a := UIDViewEmbedded()
 	if len(a) == 0 {
