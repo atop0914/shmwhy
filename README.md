@@ -11,32 +11,47 @@ and what leaked.
 `/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 8 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+Status: **Day 9 of 12**. Day 3 added `-want N`; Day 4 added the file-level
 inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
 added the `environment` section; Day 7 added the `sem` and `msg` sections
 (System V semaphores and message queues); Day 8 adds `-json` (the whole
 report as one fixed-shape JSON document) and the docs consistency gate
 `make docs-check` that keeps the JSON contract and the Go document types in
-step. What is printed below is what the binary does today.
+step; Day 9 adds `-ndjson` (batch many targets and per-UID slices, one
+self-contained JSON object per line, global exit status = the most severe
+line) and `-uid U` (a self-contained `UIDView` slice, never a verdict). What
+is printed below is what the binary does today.
 
 ## Usage
 
 ```
 shmwhy [-proc DIR] [-sys DIR] [-devshm DIR] [-want N [-probe]] [-json]
+shmwhy [-proc DIR] [-sys DIR] [-ndjson [-devshm DIR]... [-want N]... [-uid U]...]
 ```
 
 - `-proc DIR` — procfs root to read (default `/proc`)
 - `-sys DIR` — sysctl root to read (default `/proc/sys`)
-- `-devshm DIR` — POSIX shared-memory directory to measure (default `/dev/shm`)
+- `-devshm DIR` — POSIX shared-memory directory to measure (default `/dev/shm`);
+  repeatable only with `-ndjson` (order and duplicates kept)
 - `-want N` — judge whether a new N-byte System V segment and a new N-byte
   `/dev/shm` file would fit, each ledger separately. N is a plain positive
-  decimal byte count (anything else is a usage error).
+  decimal byte count (anything else is a usage error). Repeatable only with
+  `-ndjson`
 - `-probe` — with `-want N` only (`-probe` alone is a usage error, exit 2):
   really attempt one allocation per ledger and report the evidence under each
-  verdict line.
+  verdict line. With `-ndjson` it requires exactly one `-want`
 - `-json` — write the report as one JSON document on stdout instead of the
   text report. `null` means "not measured", `0` and `[]` mean "measured and
   empty". Diagnostics stay on stderr and the exit status is unchanged.
+  Mutually exclusive with `-ndjson` (exit 2, stdout empty)
+- `-ndjson` — write one compact JSON object per line: one full `Document`
+  per `(devshm, want)` combination, or one `UIDView` slice per
+  `(devshm, uid)` combination with `-uid`. No header, no blank lines, no
+  indentation, diagnostics on stderr only. See “Batch mode” below
+- `-uid U` — with `-ndjson` only: print a `UIDView` for UID `U` (a plain
+  decimal uint32). UID rows and `-want`/`-probe` are mutually exclusive
+  (exit 2): System V limits are per IPC namespace, so no per-UID verdict
+  exists
 
 Exit status without `-want`: `0` complete, `2` usage error, `3` something
 could not be read.
@@ -46,6 +61,12 @@ blocked (and neither is unknown), `2` usage error, `3` a ledger verdict is
 unknown or the report itself is incomplete. `unknown` outranks `blocked`
 (`3 > 1 > 0`); a report that could not be read keeps exit 3 even when a
 known ceiling already says blocked.
+
+Exit status with `-ndjson`: every line has its own severity under the same
+rules (a `Document` line 0/1/3, a `UIDView` line 0/3) and the process exits
+with the **most severe** line, not the last one (`3 > 1 > 0`). Usage errors
+are decided before the first line is written: exit 2 and stdout stays empty.
+A write failure prints a diagnostic on stderr and exits 3.
 
 The POSIX section is printed after the System V sections (limits,
 environment, ledger, maps, sem, msg) because the capacity is the second
@@ -581,9 +602,141 @@ field name, a wrong field order, an undeclared or bogus `excluded` field —
 each fails with a non-zero exit status. The gate fails closed: an empty,
 malformed, truncated or partially updated contract fails; nothing is skipped.
 `docs-check` is part of `make check`, and the checked-in contract is also
-verified by unit tests. Change the document and the contract in the same
-commit (update `internal/reportjson`, update
-`internal/jsonschema/contract.json`, run `make docs-check`).
+verified by unit tests.
+
+The `UIDView` line has its own contract, `internal/jsonschema/uidview_contract.json`,
+embedded in the same package and compared by the same fail-closed reflection
+against `reportjson.UIDView` (`CheckUIDView`). The same `make docs-check`
+run checks both contracts and prints one line on success:
+
+```
+docs-check: contract and reportjson document agree; uidview contract and reportjson.UIDView agree
+```
+
+An empty, malformed or drifted contract for either type fails the gate. Change
+a document and its contract in the same commit (update `internal/reportjson`,
+update the matching `*_contract.json`, run `make docs-check`).
+
+## Batch mode: NDJSON, multiple targets and per-UID slices (`-ndjson`)
+
+One invocation can answer several questions at once. With `-ndjson` stdout is
+NDJSON: **one compact JSON object per line**, each line complete in itself,
+separated by `\n` and terminated by one `\n`. There is no indentation, no
+blank line, no header, no footer, no comment and no log text on stdout —
+diagnostics go to stderr only. HTML is not escaped, and newlines inside
+strings are JSON-escaped, so a value can never break a line. Each line can be
+decoded on its own; no line refers to a previous or later line. The same
+inputs always produce the same bytes.
+
+### Which lines are produced
+
+- `-ndjson` alone: one full `Document` line for the default `/dev/shm`, with
+  `want: null`.
+- `-ndjson -want N...`: one `Document` line per `(devshm, want)` pair. With
+  no `-devshm` the only devshm is `/dev/shm`.
+- `-ndjson -devshm DIR...`: one line per directory in the order given;
+  duplicates are kept and each directory is measured on its own. A missing
+  directory is not rejected at the flag layer: its measurement reports the
+  usual `unknown`/problem entries.
+- `-ndjson -uid U...`: one `UIDView` line per `(devshm, uid)` pair (see below).
+- **Order is fixed**: devshm is the outer loop in command-line order (or the
+  single default), and inside it either the `-want` list or the `-uid` list is
+  in command-line order. Repeated selectors are preserved, never deduplicated.
+- **Usage errors are decided before the first line**: `-json -ndjson`,
+  repeating `-want`/`-devshm` without `-ndjson`, `-uid` without `-ndjson`,
+  `-uid` together with `-want` or `-probe`, `-probe` without `-want`,
+  `-probe` with more than one `-want`, a malformed `-want`, or a `-uid` that
+  is not a plain decimal uint32 (empty, sign, `+`, hex, whitespace, above
+  4294967295) all exit 2 with **zero bytes on stdout**.
+
+### `Document` lines
+
+Without `-uid`, every line is a complete `reportjson.Document` with the same
+`schema_version`, field order and contract as `-json` — no new fields, no
+omitted fields, just compact single-line encoding. Since a line must stand
+alone, the System V parts (`limits`, `environment`, `ledger`, `maps`, `sem`,
+`msg`) are measured once per run and repeated identically in every line,
+while `posix` and `files` are measured separately for each devshm target;
+every line names its target (`posix.devshm`, `files.devshm`) and carries the
+full `incomplete` list. With no `-want`, `want` is `null`; with one or more
+`-want` values each combination line carries the complete verdict for that
+N (`want.bytes` = N) and its probe when `-probe` is allowed (exactly one
+`-want`).
+
+A real two-target run (each object is one physical line):
+
+```
+$ shmwhy -ndjson -want 4096 -want 18446744073709551615
+{"schema_version":1,"limits":{"shmmax_bytes":{"value":18446744073692774399,"reason":""},... 4700 bytes, no newline ..."want":{"bytes":4096,"sysv":{"state":"unknown","summary":"","note":"","reasons":[{"code":"shmall-saturated",...}]},"posix":{"state":"fits",...},"probe":null},"incomplete":[]}
+{"schema_version":1,"limits":{"shmmax_bytes":{"value":18446744073692774399,"reason":""},... 4816 bytes, no newline ..."want":{"bytes":18446744073709551615,"sysv":{"state":"blocked",...},"posix":{"state":"blocked",...},"probe":null},"incomplete":[]}
+```
+
+The first line's SysV verdict is `unknown` (saturated `shmall`), the second
+line is `blocked`, and the process exits **3**: the global exit status is the
+most severe line (`3 > 1 > 0`), not the last line's status. A `Document` line
+has the same severity as a single run: 0 complete and all fit, 1 certainly
+blocked with no unknown and complete, 3 incomplete, unknown, or probe cleanup
+failure.
+
+### `UIDView` lines (`-uid U`)
+
+When `-uid` is given, each line is a **per-UID slice**, a new type `UIDView`,
+not a full `Document` and not a verdict:
+
+- `schema_version` — `1`.
+- `scope` — `{"kind": "uid", "uid": <number>, "devshm": "<path>"}`.
+- `status` — only `0` or `3`, **never `1`**: a slice does not judge a quota.
+- `segments` — `table_known`, `table_reason`, the nullable wrappers
+  `segments`, `attached`, `bytes`, `attached_bytes`, and `rows`: the System V
+  shm rows whose `uid` column equals this uid, in the same `SegmentRow` shape
+  as the `Document` (holders and state included).
+- `files` — `devshm`, `known`, `reason`, `entries_known`, `entries_reason`,
+  `scan_incomplete`, `unknown_owner_files`, `files` (same `FileJSON` rows:
+  size, page upper bound, instances, holders), and the nullable tallies
+  `files_count`, `named_files`, `unlinked_files`, `bytes`,
+  `bytes_saturated`, `page_upper_bound_bytes`, `page_upper_bound_saturated`.
+  Only files whose **known owner** is this uid are listed.
+- `incomplete` — always an array (`[]` when complete): the underlying report
+  problems in the `Document` order, followed by the slice's own unknowns.
+
+`UIDView` is explicitly **not** a per-UID budget or verdict: System V shm
+ceilings (`shmmax`, `shmall`, `shmmni`) are accounted per IPC namespace, not
+per UID, so a UID line never answers `fits` or `blocked` and contains no
+`want`, `probe`, `fits`, `blocked`, `reasons` or `evidence` fields at all
+(`-uid` with `-want`/`-probe` is a usage error). It also does not include
+`sem`/`msg`: those are not shared-memory books and have no UID slice here.
+
+`unknown` is never zero in a `UIDView`, and each case is distinguished:
+
+- shm table unknown → `segments.table_known: false`, `segments.table_reason`
+  non-empty, every tally `{"value": null, "reason": "..."}` and `rows: null`,
+  `status: 3` — never `[]`, never `0`.
+- table known and this uid owns no segment → `"rows": []`, zero tallies,
+  which is a measured zero.
+- directory listing unknown, file scan incomplete, or a file ledger problem
+  → the file list cannot claim a clean empty slice: `files.known: false`,
+  `files.reason` set, `files: null`, every file tally `null` with reason,
+  `status: 3`.
+- files whose owner is unknown cannot be attributed to any uid. They are
+  **always disclosed** in `files.unknown_owner_files` on every UID line and
+  force `status: 3`; they are never silently dropped and never assigned.
+- a file owned by this uid whose size or page bound is unknown keeps the
+  `files_count` count but encodes `bytes` / `page_upper_bound_bytes` as
+  `{"value": null, "reason": "..."}`, never `0`, and adds an `incomplete`
+  entry.
+- this uid owns nothing and every source is known → measured zero (`0`/`[]`)
+  with `status: 0`.
+
+A real run with no owned segments or files (758 bytes, one physical line):
+
+```
+$ shmwhy -ndjson -uid 0 -uid 4294967294
+{"schema_version":1,"scope":{"kind":"uid","uid":0,"devshm":"/dev/shm"},"status":0,"segments":{"table_known":true,"table_reason":"","segments":{"value":0,"reason":""},"attached":{"value":0,"reason":""},"bytes":{"value":0,"reason":""},"attached_bytes":{"value":0,"reason":""},"rows":[]},"files":{"devshm":"/dev/shm","known":true,"reason":"","entries_known":true,"entries_reason":"","scan_incomplete":false,"unknown_owner_files":0,"files":[],"files_count":{"value":0,"reason":""},"named_files":{"value":0,"reason":""},"unlinked_files":{"value":0,"reason":""},"bytes":{"value":0,"reason":""},"bytes_saturated":{"value":false,"reason":""},"page_upper_bound_bytes":{"value":0,"reason":""},"page_upper_bound_saturated":{"value":false,"reason":""}},"incomplete":[]}
+```
+
+The second line has the same shape with `"uid":4294967294` (767 bytes).
+Both exit 0 here; a UID line with any unknown exits 3 and the run exits with
+the most severe line across all lines.
 
 ## What it can and cannot say
 
@@ -660,6 +813,22 @@ commit (update `internal/reportjson`, update
   `internal/jsonschema/contract.json` is checked against the Go document in
   both directions by `make docs-check` (fail closed, wired into `make
   check`); any drift fails the build.
+- **`-ndjson` lines are independent and the exit status is the worst line.**
+  Each line is a complete compact JSON object with its own severity; the
+  process exits with the maximum (`3 > 1 > 0`), never the last line's status.
+  Ordered, repeated selectors are preserved, and the same inputs produce the
+  same bytes. A write failure is diagnosed on stderr and exits 3; usage
+  errors are refused before any line is written (exit 2, empty stdout). No
+  new flag and no repeated selector leaves the default text and `-json`
+  output byte-for-byte unchanged.
+- **`-uid` is a slice, not a quota verdict.** System V limits are per IPC
+  namespace, so `UIDView` never answers `fits` or `blocked` and carries no
+  `want`/`probe` field; `status` is only 0 or 3. It lists segments and files
+  owned by that uid and nothing else; files with an unknown owner are always
+  disclosed in `unknown_owner_files` and force status 3. Unknown table/list/
+  size state is `null` with a reason, never `0` or `[]`. Its contract
+  `internal/jsonschema/uidview_contract.json` is also checked fail-closed by
+  `make docs-check`.
 
 ## Development
 
@@ -671,8 +840,9 @@ golangci-lint run ./...
 ```
 
 `make docs-check` compares `internal/jsonschema/contract.json` with
-`reportjson.Document` and exits non-zero on any drift; it is part of
-`make check`.
+`reportjson.Document` and `internal/jsonschema/uidview_contract.json` with
+`reportjson.UIDView`, and exits non-zero on any drift in either; it is part
+of `make check`.
 
 Runtime: Linux only. On other systems the binary compiles and exits 3 with an
 explicit message instead of printing an empty ledger.
