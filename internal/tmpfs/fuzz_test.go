@@ -1,7 +1,6 @@
 package tmpfs
 
 import (
-	"bytes"
 	"reflect"
 	"strings"
 	"testing"
@@ -73,15 +72,4 @@ func FuzzParseMountInfo(f *testing.F) {
 			}
 		}
 	})
-}
-
-// countLines is the number of non-empty lines in data.
-func countLines(data []byte) int {
-	n := 0
-	for _, ln := range bytes.Split(data, []byte("\n")) {
-		if len(bytes.TrimSpace(ln)) > 0 {
-			n++
-		}
-	}
-	return n
 }
