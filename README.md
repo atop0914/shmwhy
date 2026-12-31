@@ -11,7 +11,7 @@ and what leaked.
 `/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 9 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+Status: **Day 10 of 12**. Day 3 added `-want N`; Day 4 added the file-level
 inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
 added the `environment` section; Day 7 added the `sem` and `msg` sections
 (System V semaphores and message queues); Day 8 adds `-json` (the whole
@@ -19,8 +19,11 @@ report as one fixed-shape JSON document) and the docs consistency gate
 `make docs-check` that keeps the JSON contract and the Go document types in
 step; Day 9 adds `-ndjson` (batch many targets and per-UID slices, one
 self-contained JSON object per line, global exit status = the most severe
-line) and `-uid U` (a self-contained `UIDView` slice, never a verdict). What
-is printed below is what the binary does today.
+line) and `-uid U` (a self-contained `UIDView` slice, never a verdict);
+Day 10 adds no flags: it fuzzes every parser and adds property tests for the
+saturating byte arithmetic and the key-to-maps round trip (see
+[Fuzz and property tests](#fuzz-and-property-tests)). What is printed below
+is what the binary does today.
 
 ## Usage
 
@@ -829,6 +832,57 @@ the most severe line across all lines.
   size state is `null` with a reason, never `0` or `[]`. Its contract
   `internal/jsonschema/uidview_contract.json` is also checked fail-closed by
   `make docs-check`.
+
+## Fuzz and property tests
+
+Every parser that decides what the report may claim is a Go native fuzz
+target (`testing.F`, standard library only). Without `-fuzz` they run as
+ordinary seed tests inside `go test ./...`; the mutating runs are a separate
+command and are not part of `make check` (CI does not spend minutes mutating
+inputs):
+
+```
+make fuzz               # 5s per core target
+make fuzz FUZZTIME=10s  # longer local run
+```
+
+| Target | Package | What the invariant asserts |
+|---|---|---|
+| `FuzzParseShmTable` | `internal/sysvipc` | determinism; an error keeps no rows (no partial ledger); at most one row per input line; perms within `07777`; `HexKey` is 8 lowercase hex digits that round-trip the key |
+| `FuzzParseSemTable` | `internal/sysvipc` | determinism; an error is `Known=false` with a reason and no rows; a success is `Known=true` with no reason; bounded rows and perms |
+| `FuzzParseMsgTable` | `internal/sysvipc` | same three rules as the sem table |
+| `FuzzParseUint` | `internal/limits` | accepted iff the trimmed text is plain ASCII decimal that fits in 64 bits, and the value equals `strconv.ParseUint`; whitespace, signs, hex, underscores, commas and non-ASCII digits are rejected |
+| `FuzzParseKernelSem` | `internal/limits` | determinism; a bad group yields the zero `Sem` (no partial accept); an accepted group has 4 fields equal to `ParseUint` and survives a round trip through the kernel's tab-separated shape |
+| `FuzzParseNSLink` | `internal/procfs` | determinism; an error yields the zero `NSLink`; an accepted link is `<lowercase kind>:[<decimal inode>]` with a non-zero inode and its canonical form parses back identically |
+| `FuzzParseDevShmMaps` | `internal/procfs` | determinism; refs + malformed never exceed the non-empty line count; every ref stays inside the measured directory; the whole-body result equals the sum of the per-line results |
+| `FuzzParseMountInfo` | `internal/tmpfs` | determinism; not-found, parsed and rejected are mutually exclusive; a rejected matching line keeps no half-parsed options; a declared size implies `SizeDeclared` |
+| `FuzzParseSYSV` | `internal/maps` | determinism; counts stay positive and bounded by the line count; the whole-body result equals the sum of the per-line results |
+| `FuzzParseStrictJSON` | `internal/jsonschema` | determinism; a rejected input yields no partial value; every accepted input is valid JSON and its re-encoded form parses back equal; duplicate keys (escaped forms included) and trailing content are errors |
+| `FuzzParseUID` | `cmd/shmwhy` | accepted `-uid` values are plain decimal uint32 equal to `strconv.ParseUint`; a rejected value is never a valid plain decimal |
+
+The seeds are the boundary shapes a kernel table can take: empty and
+header-only tables, ragged rows, signs, hex, octal, surrounding whitespace,
+CRLF, overflows, a good row followed by a bad one, a missing final newline,
+NUL bytes, invalid UTF-8 and a one-megabyte single line. A failing input is
+written by `go test` under `testdata/fuzz/<Target>/` and committed as a
+regression seed.
+
+Property tests are deterministic (fixed `math/rand` seeds, no clock):
+
+- `Shm.TotalBytes()` — unknown pages or a non-positive page size return
+  `(0, false, false)`, never a known zero; the saturating multiply is
+  compared against a `math/big` oracle at the `MaxUint64/ps` boundary and on
+  random inputs; results are monotonic in pages with sticky saturation, a
+  saturated result is `MaxUint64` (never a wrapped small number), and an
+  unsaturated result satisfies `pages == bytes/ps`.
+- `ParseUint` — any ASCII digit string with optional surrounding whitespace
+  succeeds with the `strconv.ParseUint` value; non-decimal characters,
+  overflow, empty and all-whitespace inputs fail.
+- `Segment.HexKey()` / `MapsName()` — every `uint32` key renders as eight
+  lowercase hex digits (key 0 is `/SYSV00000000`), and the name placed in a
+  maps line is counted by `maps.ParseSYSV` with and without ` (deleted)` and
+  in any hex case; a malformed `/SYSV…` name increments `malformed` and never
+  lands in `counts`.
 
 ## Development
 

@@ -7,7 +7,20 @@ PKG := ./cmd/$(BIN)
 # report on somebody's laptop.
 PLATFORMS := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64
 
-.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check clean
+# Fuzz targets: the parsers that decide what the report may claim. Each runs
+# for FUZZTIME (short by default). Deliberately not part of `make check`: CI
+# should not spend minutes mutating inputs, but a local run must be one
+# command. Without -fuzz the same functions run as ordinary seed tests.
+FUZZTIME ?= 5s
+FUZZ_TARGETS := \
+	FuzzParseShmTable:./internal/sysvipc \
+	FuzzParseSemTable:./internal/sysvipc \
+	FuzzParseMsgTable:./internal/sysvipc \
+	FuzzParseKernelSem:./internal/limits \
+	FuzzParseStrictJSON:./internal/jsonschema \
+	FuzzParseSYSV:./internal/maps
+
+.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz clean
 
 all: fmt-check vet test
 
@@ -64,6 +77,18 @@ build-check:
 	done
 
 check: fmt-check vet deps-check docs-check build-check test
+
+fuzz:
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		name=$${t%%:*}; pkg=$${t#*:}; \
+		printf 'fuzz %-22s %-26s ' "$$name" "$$pkg"; \
+		log=/tmp/fuzz-$$name.log; \
+		if $(GO) test -run='^$$' -fuzz="^$${name}$$" -fuzztime=$(FUZZTIME) "$$pkg" >$$log 2>&1; then \
+			echo "ok  $$(grep -E '^fuzz: elapsed' $$log | tail -1)"; \
+		else \
+			echo FAIL; tail -30 $$log; exit 1; \
+		fi; \
+	done
 
 clean:
 	rm -rf bin
