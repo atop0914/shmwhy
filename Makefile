@@ -20,7 +20,17 @@ FUZZ_TARGETS := \
 	FuzzParseStrictJSON:./internal/jsonschema \
 	FuzzParseSYSV:./internal/maps
 
-.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz clean
+# Benchmarks are a development measurement, not a gate: a shared CI runner
+# cannot tell a real regression from a noisy neighbour, and a wall-clock
+# threshold in CI gets lowered until it only measures the runner. Every
+# benchmark asserts its fixture parsed to the expected shape before the timer
+# starts (see the check*Bench helpers and their tests), so a rejected input
+# cannot be timed as a suspiciously fast answer. Deliberately not part of
+# `make check` or CI.
+BENCHTIME ?= 200ms
+BENCH_PKGS := ./internal/sysvipc ./internal/limits ./internal/tmpfs ./internal/maps ./internal/jsonschema ./internal/procfs
+
+.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz bench clean
 
 all: fmt-check vet test
 
@@ -89,6 +99,9 @@ fuzz:
 			echo FAIL; tail -30 $$log; exit 1; \
 		fi; \
 	done
+
+bench:
+	$(GO) test -run '^$$' -bench . -benchmem -benchtime=$(BENCHTIME) -count=1 $(BENCH_PKGS)
 
 clean:
 	rm -rf bin
