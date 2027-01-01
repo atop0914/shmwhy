@@ -11,7 +11,7 @@ and what leaked.
 `/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 10 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+Status: **Day 11 of 12**. Day 3 added `-want N`; Day 4 added the file-level
 inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
 added the `environment` section; Day 7 added the `sem` and `msg` sections
 (System V semaphores and message queues); Day 8 adds `-json` (the whole
@@ -22,8 +22,16 @@ self-contained JSON object per line, global exit status = the most severe
 line) and `-uid U` (a self-contained `UIDView` slice, never a verdict);
 Day 10 adds no flags: it fuzzes every parser and adds property tests for the
 saturating byte arithmetic and the key-to-maps round trip (see
-[Fuzz and property tests](#fuzz-and-property-tests)). What is printed below
-is what the binary does today.
+[Fuzz and property tests](#fuzz-and-property-tests)); Day 11 adds no flags
+either: it makes the CI workflow, every README command, the documentation
+gate and the parser/scan cost checkable — `make readme` runs the commands
+shown here against the real binary (see
+[README rehearsal](#readme-rehearsal)), `make docs-check` now also checks
+README paths, flags, links and the CI steps (see
+[the contract and `make docs-check`](#the-contract-and-make-docs-check)),
+and `make bench` measures the parsers and the proc scan (see
+[Performance](#performance)). What is printed below is what the binary does
+today.
 
 ## Usage
 
@@ -610,15 +618,25 @@ verified by unit tests.
 The `UIDView` line has its own contract, `internal/jsonschema/uidview_contract.json`,
 embedded in the same package and compared by the same fail-closed reflection
 against `reportjson.UIDView` (`CheckUIDView`). The same `make docs-check`
-run checks both contracts and prints one line on success:
+run also invokes the README/documentation gate in `internal/docs`: every
+repository-looking inline code path in this README must exist, every
+`make <target>` must be a real target in `Makefile`, every flag name
+mentioned here must be defined in the usage text and every usage flag must
+be mentioned here, relative links and GitHub-slug anchors must resolve, and
+`.github/workflows/ci.yml` must really run every required step (including
+`make docs-check` and `make readme`). The whole check is fail-closed: an
+empty document, a broken path, a dropped link, a missing flag or a removed
+CI line exits non-zero. The three gates run together and print one line on
+success:
 
 ```
-docs-check: contract and reportjson document agree; uidview contract and reportjson.UIDView agree
+docs-check: contract and reportjson document agree; uidview contract and reportjson.UIDView agree; readme, usage flags, links and CI agree with the repository
 ```
 
-An empty, malformed or drifted contract for either type fails the gate. Change
-a document and its contract in the same commit (update `internal/reportjson`,
-update the matching `*_contract.json`, run `make docs-check`).
+An empty, malformed or drifted contract for either type, or any README or
+CI drift, fails the gate. Change a document and its contract in the same
+commit (update `internal/reportjson`, update the matching `*_contract.json`,
+run `make docs-check`).
 
 ## Batch mode: NDJSON, multiple targets and per-UID slices (`-ndjson`)
 
@@ -884,6 +902,64 @@ Property tests are deterministic (fixed `math/rand` seeds, no clock):
   in any hex case; a malformed `/SYSV…` name increments `malformed` and never
   lands in `counts`.
 
+## README rehearsal
+
+`make readme` runs `scripts/readme-rehearsal.sh`: it builds `./cmd/shmwhy`
+into a temporary directory and runs every command this README shows a user,
+asserting the exit status and the sentences that make the answer the answer.
+It needs no network and no root. Covered commands: the no-argument report,
+`-want` with the exact 64 MiB request and one byte more, `-probe` with a
+small and a maximum request, `-json`, `-json -sys /nonexistent`, `-ndjson`
+alone, two `-want` targets, two `-uid` slices, a missing/empty `-devshm`
+fixture pair, and every documented usage error (exit 2, stdout empty).
+
+Live-kernel cases are written as "the exit status agrees with the body":
+the rehearsal derives the expected status from the document it just read
+(`3 > 1 > 0`; incomplete or unknown wins), so a non-root runner that
+legitimately reports `unknown` with exit 3 passes, while a wrong verdict or
+a body/exit disagreement fails. Fixture cases are exact. Every failure
+prints the command, expectation, exit status, stdout and stderr; the last
+line is `readme-rehearsal: N/N passed` and any failure exits non-zero.
+
+The script self-tests its assertion layer first: six deliberately wrong
+expectations must be rejected and the valid ones accepted, so an assertion
+mutated to always pass turns the rehearsal red. A Go test in `internal/docs`
+runs the whole script, so `go test ./...` also catches a broken expectation.
+CI runs it as its own `README rehearsal` step.
+
+## Performance
+
+`make bench` measures the parsers and the proc file scan (default
+`BENCHTIME=200ms`, override with e.g. `make bench BENCHTIME=1s`). Benchmarks
+are a development measurement, not a gate: they are not part of `make check`
+or CI, and no wall-clock threshold is asserted anywhere. Before the timer
+starts, every benchmark asserts through a `check*Bench` helper that its
+fixture parsed to the documented shape (row counts, first-row fields, found
+mount, anchor counts); unit tests pin that each helper rejects a wrong
+shape, so a rejected fixture can never be timed as a suspiciously fast
+answer.
+
+Measured in the `golang:1.25` container on an 11th Gen Intel Core
+i7-11700, `-count=1`, `-benchtime=200ms`:
+
+| Benchmark | Fixture | Time | Bytes/op | Allocs/op |
+|---|---|---:|---:|---:|
+| `BenchmarkParseShmTable1Row` | 1-row shm table | 1215 ns/op | 960 | 5 |
+| `BenchmarkParseShmTable64Rows` | 64-row shm table | 41094 ns/op | 40080 | 74 |
+| `BenchmarkParseSemTable` | 64-row sem table | 33739 ns/op | 24544 | 74 |
+| `BenchmarkParseMsgTable` | 64-row msg table | 41411 ns/op | 34048 | 74 |
+| `BenchmarkParseUint` | max uint64 text | 41.38 ns/op | 0 | 0 |
+| `BenchmarkParseMountInfo` | 40 mounts + `/dev/shm` hit | 9788 ns/op | 10448 | 45 |
+| `BenchmarkParseSYSV` | 64 maps lines (48 `/SYSV`) | 12540 ns/op | 6536 | 7 |
+| `BenchmarkParseStrictJSON` | real `contract.json` | 1053341 ns/op | 356806 | 12779 |
+| `BenchmarkScanFiles` | 8-process fixture tree | 237342 ns/op | 21582 | 249 |
+
+The numbers are indicative only; rerun `make bench` on the machine in
+question. `BenchmarkScanFiles` uses a real on-disk fixture (numeric process
+directories, maps files and fd symlinks to a real file under a temp
+directory) so it never reads the live `/proc` and is not perturbed by other
+processes.
+
 ## Development
 
 Zero third-party dependencies. All checks run in `golang:1.25`:
@@ -891,12 +967,15 @@ Zero third-party dependencies. All checks run in `golang:1.25`:
 ```
 make fmt-check vet deps-check docs-check build-check test
 golangci-lint run ./...
+make readme
+make bench BENCHTIME=200ms
 ```
 
 `make docs-check` compares `internal/jsonschema/contract.json` with
-`reportjson.Document` and `internal/jsonschema/uidview_contract.json` with
-`reportjson.UIDView`, and exits non-zero on any drift in either; it is part
-of `make check`.
+`reportjson.Document`, `internal/jsonschema/uidview_contract.json` with
+`reportjson.UIDView`, and runs the `internal/docs` gate over this README,
+the usage text and `.github/workflows/ci.yml`; it exits non-zero on any
+drift in any of the three and is part of `make check`.
 
 Runtime: Linux only. On other systems the binary compiles and exits 3 with an
 explicit message instead of printing an empty ledger.

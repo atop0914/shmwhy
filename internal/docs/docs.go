@@ -195,7 +195,7 @@ func checkRepoPaths(doc readmeDoc, makefile []byte, repo fs.FS) []string {
 		switch fields[0] {
 		case "make":
 			for _, tok := range fields[1:] {
-				if strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") {
+				if strings.HasPrefix(tok, "-") || strings.Contains(tok, "=") || strings.ContainsAny(tok, "<>*") {
 					continue
 				}
 				if !targets[tok] {
@@ -236,7 +236,9 @@ var usageFlagRe = regexp.MustCompile(`(?m)^  (-[a-z][a-z0-9-]*)\s`)
 // externalFlags are dash-words README legitimately mentions that belong to
 // another tool, not to shmwhy.
 var externalFlags = map[string]bool{
-	"-fuzz": true, // `go test -fuzz` in the fuzzing section
+	"-fuzz":      true, // `go test -fuzz` in the fuzzing section
+	"-count":     true, // `go test -count=1` when describing benchmark runs
+	"-benchtime": true, // `go test -benchtime=200ms` when describing benchmarks
 }
 
 func usageFlags(usageText string) map[string]bool {
