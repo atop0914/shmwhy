@@ -30,7 +30,7 @@ FUZZ_TARGETS := \
 BENCHTIME ?= 200ms
 BENCH_PKGS := ./internal/sysvipc ./internal/limits ./internal/tmpfs ./internal/maps ./internal/jsonschema ./internal/procfs
 
-.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz bench clean
+.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz bench readme clean
 
 all: fmt-check vet test
 
@@ -102,6 +102,15 @@ fuzz:
 
 bench:
 	$(GO) test -run '^$$' -bench . -benchmem -benchtime=$(BENCHTIME) -count=1 $(BENCH_PKGS)
+
+# Runs the commands README.md shows a user against a freshly built binary and
+# asserts the exit status and the sentences that make the answer the answer.
+# It needs no network and no root; live-kernel cases derive the expected exit
+# code from the body so a non-root runner reporting unknown/exit 3 still
+# passes, while wrong answers fail. The script self-tests its assertion layer
+# first, so an expectation mutated to always pass turns it red.
+readme:
+	bash scripts/readme-rehearsal.sh
 
 clean:
 	rm -rf bin
