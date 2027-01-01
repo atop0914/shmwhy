@@ -156,8 +156,10 @@ func TestBenchPremisesRejectWrongShape(t *testing.T) {
 	if err := checkShmBench(benchShmTable(64), 63); err == nil {
 		t.Error("checkShmBench accepted the wrong row count")
 	}
-	// A row that parses but is not the documented row shape: a different size.
+	// A row that parses and has the right shmid/key/perms but a different
+	// size: only the first-row size premise can reject it.
 	f := namedFields()
+	f[0] = strconv.FormatUint(0x12340000, 10)
 	f[3] = "8192"
 	if err := checkShmBench(tableOf(rowOf(f)), 1); err == nil {
 		t.Error("checkShmBench accepted a row with size 8192")
