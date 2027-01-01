@@ -33,6 +33,10 @@ jobs:
           test "$n" = "0"
       - name: Race
         run: go test -count=1 -race ./...
+      - name: Docs gate
+        run: make docs-check
+      - name: README rehearsal
+        run: make readme
       - name: Zero dependencies
         run: make deps-check
       - name: Cross-compile
