@@ -30,7 +30,7 @@ FUZZ_TARGETS := \
 BENCHTIME ?= 200ms
 BENCH_PKGS := ./internal/sysvipc ./internal/limits ./internal/tmpfs ./internal/maps ./internal/jsonschema ./internal/procfs
 
-.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz bench readme clean
+.PHONY: all fmt fmt-check vet test race lint deps-check docs-check build build-check check fuzz bench readme release-check clean
 
 all: fmt-check vet test
 
@@ -111,6 +111,13 @@ bench:
 # first, so an expectation mutated to always pass turns it red.
 readme:
 	bash scripts/readme-rehearsal.sh
+
+# The release-day gate: what a user installs must be what was released.
+# Not part of `make check` or CI (it needs a tag, a pushed main and network
+# for go install); run it on the release day and after the tag is pushed.
+# The script self-tests its assertion layer first and fails closed.
+release-check:
+	bash scripts/release-check.sh
 
 clean:
 	rm -rf bin
