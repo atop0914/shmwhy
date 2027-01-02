@@ -11,7 +11,10 @@ and what leaked.
 `/proc/self/uid_map`, `statfs(2)` and the `/dev/shm` directory listing —
 and prints two separate ledgers instead of a pile of tables.
 
-Status: **Day 11 of 12**. Day 3 added `-want N`; Day 4 added the file-level
+Status: **v1.0.0 released (Day 12 of 12)**. The first tagged release; what
+each day added is recorded in [CHANGELOG.md](CHANGELOG.md) and the
+[v1.0.0 release notes](https://github.com/atop0914/shmwhy/releases/tag/v1.0.0)
+are on GitHub. Day 3 added `-want N`; Day 4 added the file-level
 inode ledger of `/dev/shm`; Day 5 added `-probe` (with `-want N`); Day 6
 added the `environment` section; Day 7 added the `sem` and `msg` sections
 (System V semaphores and message queues); Day 8 adds `-json` (the whole
@@ -30,8 +33,10 @@ shown here against the real binary (see
 README paths, flags, links and the CI steps (see
 [the contract and `make docs-check`](#the-contract-and-make-docs-check)),
 and `make bench` measures the parsers and the proc scan (see
-[Performance](#performance)). What is printed below is what the binary does
-today.
+[Performance](#performance)); Day 12 adds no flags either: it cuts `v1.0.0`
+— the CHANGELOG, an annotated tag, the GitHub release, `main` aligned with
+`dev`, and `make release-check`, the fail-closed release-day gate (see
+[Release](#release)). What is printed below is what the binary does today.
 
 ## Usage
 
@@ -960,6 +965,35 @@ directories, maps files and fd symlinks to a real file under a temp
 directory) so it never reads the live `/proc` and is not perturbed by other
 processes.
 
+## Release
+
+`v1.0.0` is the first tagged release (2027-01-02): an annotated tag on the
+commit that `dev` and `main` both point at, with the GitHub release at
+<https://github.com/atop0914/shmwhy/releases/tag/v1.0.0> and the release notes
+in [CHANGELOG.md](CHANGELOG.md). Install the released command with:
+
+```
+go install github.com/atop0914/shmwhy/cmd/shmwhy@v1.0.0
+```
+
+`make release-check` runs `scripts/release-check.sh`, the release-day gate.
+It is not part of `make check` or CI: it needs a pushed tag, a pushed `main`
+and network access for `go install`. Before checking anything it runs its
+own self-test layer — deliberately wrong fixtures must be rejected and valid
+ones accepted, so an assertion mutated to always pass turns the gate red.
+The assertions name the ways a release (not the code) can be wrong: a dirty
+worktree; a branch other than `dev`; `HEAD` not matching `origin/dev`; no
+annotated tag `v1.0.0` at `HEAD`; the remote peeled tag not at `HEAD`;
+`origin/main` not at `HEAD`; a `CHANGELOG.md` without the
+`## [v1.0.0] - YYYY-MM-DD` heading, without `## [Unreleased]`, or with
+entries left under `Unreleased`; a `README.md` status line that does not say
+`v1.0.0 released`; a built binary that prints no usage on `-h` or `--help`,
+or whose exit status contradicts its own report; and `go install` of
+the tag failing or producing a binary that cannot answer. Every assertion
+fails closed: an unreachable module proxy is reported as a failure with the
+`go` output, never skipped as a pass. Expect it to fail before the tag
+exists; a gate that has never been red has not been shown to check anything.
+
 ## Development
 
 Zero third-party dependencies. All checks run in `golang:1.25`:
@@ -969,6 +1003,7 @@ make fmt-check vet deps-check docs-check build-check test
 golangci-lint run ./...
 make readme
 make bench BENCHTIME=200ms
+make release-check
 ```
 
 `make docs-check` compares `internal/jsonschema/contract.json` with
@@ -976,6 +1011,10 @@ make bench BENCHTIME=200ms
 `reportjson.UIDView`, and runs the `internal/docs` gate over this README,
 the usage text and `.github/workflows/ci.yml`; it exits non-zero on any
 drift in any of the three and is part of `make check`.
+
+`make readme` runs as its own CI step; `make bench`, `make fuzz` and
+`make release-check` are local-only entry points outside `make check` and
+CI.
 
 Runtime: Linux only. On other systems the binary compiles and exits 3 with an
 explicit message instead of printing an empty ledger.
