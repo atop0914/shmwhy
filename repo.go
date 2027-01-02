@@ -9,7 +9,7 @@ import (
 	"io/fs"
 )
 
-//go:embed README.md Makefile go.mod cmd internal scripts all:.github/workflows
+//go:embed README.md CHANGELOG.md Makefile go.mod cmd internal scripts all:.github/workflows
 var repo embed.FS
 
 // Repo returns a read-only filesystem view of the embedded repository tree.
